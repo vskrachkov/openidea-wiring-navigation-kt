@@ -52,19 +52,20 @@ fn package<'a>(root: Node, src: &'a str) -> &'a str {
 pub(super) struct Parameter<'a> {
     pub(super) name: &'a str,
     pub(super) position: Position,
-    default: Option<(Position, &'a str, Option<Callee>)>,
+    default: Option<Node<'a>>,
     type_text: &'a str,
     receiver: bool,
 }
 pub(super) struct Factory<'a> {
     pub(super) name: &'a str,
     path: &'a str,
+    src: &'a str,
     package: &'a str,
     pub(super) private: bool,
     pub(super) params: Vec<Parameter<'a>>,
 }
 
-pub(super) fn factories<'a>(root: Node, src: &'a str, path: &'a str) -> Vec<Factory<'a>> {
+pub(super) fn factories<'a>(root: Node<'a>, src: &'a str, path: &'a str) -> Vec<Factory<'a>> {
     let package = package(root, src);
     let mut out = Vec::new();
     for fun in root
@@ -104,7 +105,7 @@ pub(super) fn factories<'a>(root: Node, src: &'a str, path: &'a str) -> Vec<Fact
                 loop {
                     n = n.next_sibling()?;
                     if !n.is_extra() {
-                        return Some((start(n, src), text(n, src), callee_of(n, src, receiver)));
+                        return Some(n);
                     }
                 }
             });
@@ -123,6 +124,7 @@ pub(super) fn factories<'a>(root: Node, src: &'a str, path: &'a str) -> Vec<Fact
         out.push(Factory {
             name: unquoted(name, src),
             path,
+            src,
             package,
             private: is_private(fun, src),
             params,
@@ -328,13 +330,13 @@ pub(super) fn collect(
                         container(value, src, path),
                         callee_of(value, src, fun.params[slot].receiver),
                     )),
-                    None => fun.params[slot].default.as_ref().map(|(pos, value, dive)| {
+                    None => fun.params[slot].default.map(|value| {
                         (
                             fun.path.to_owned(),
-                            *pos,
-                            concise(value),
+                            start(value, fun.src),
+                            concise(text(value, fun.src)),
                             format!("{}()", fun.name),
-                            dive.clone(),
+                            callee_of(value, fun.src, fun.params[slot].receiver),
                         )
                     }),
                 }
