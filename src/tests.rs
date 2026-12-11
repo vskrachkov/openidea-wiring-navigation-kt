@@ -1473,3 +1473,16 @@ fn implicit_lambda_parameter_shadows_a_val_named_it() {
         at("App.kt", 2, 74)
     );
 }
+
+#[test]
+fn call_on_a_value_named_like_the_package_is_not_wired() {
+    let app =
+        "package b\n\nclass C {\n    fun factory(x: Int) = x\n}\n\nfun wire(a: C) = a.factory(7)\n";
+    assert_eq!(
+        dive(&[
+            ("Factory.kt", "package a\n\nfun factory(x: Int) = x\n"),
+            ("App.kt", app)
+        ]),
+        None
+    );
+}

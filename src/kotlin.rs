@@ -549,7 +549,11 @@ pub(super) fn collect(
             && (callee.kind() == "identifier"
                 && names.contains(unquoted(callee, src))
                 && !shadowed(callee, src)
-                || callee.kind() == "navigation_expression" && qualified(text(callee, src)) == full)
+                || callee.kind() == "navigation_expression"
+                    && qualified(text(callee, src)) == full
+                    && !std::iter::successors(Some(callee), |n| n.named_child(0))
+                        .find(|n| n.kind() == "identifier")
+                        .is_some_and(|root| shadowed(root, src)))
             && let Some(bound) = bind(node, src, fun)
             && let Some((target, pos, label, container, dive, pass)) =
                 match bound.iter().find(|(i, _)| *i == slot) {
