@@ -456,65 +456,140 @@ fn named(plain: bool, ident: Node, src: &str) -> Option<Callee> {
 }
 
 /// The initializer of the `val` an identifier reads, when it is declared in an enclosing scope of
-/// the same file and no parameter in between shadows it.
+/// the same file and nothing in between declares the same name.
 fn val_initializer<'t>(ident: Node<'t>, src: &str) -> Option<Node<'t>> {
     let name = text(ident, src);
     let mut node = ident;
     while let Some(parent) = node.parent() {
-        let parameters = match parent.kind() {
-            "function_declaration" => child(parent, "function_value_parameters")
-                .map(|list| (list, "parameter"))
-                .into_iter()
-                .collect::<Vec<_>>(),
-            "lambda_literal" => child(parent, "lambda_parameters")
-                .map(|list| (list, "variable_declaration"))
-                .into_iter()
-                .collect(),
-            "class_declaration" => child(parent, "primary_constructor")
-                .and_then(|c| child(c, "class_parameters"))
-                .map(|list| (list, "class_parameter"))
-                .into_iter()
-                .collect(),
-            _ => vec![],
-        };
-        if parameters.iter().any(|(list, kind)| {
-            list.named_children(&mut list.walk())
-                .filter(|n| n.kind() == *kind)
-                .any(|n| child(n, "identifier").is_some_and(|i| text(i, src) == name))
-        }) {
-            return None;
-        }
-        if matches!(
-            parent.kind(),
-            "block" | "lambda_literal" | "class_body" | "source_file"
-        ) {
-            let ordered = matches!(parent.kind(), "block" | "lambda_literal");
-            if let Some(property) = parent
-                .named_children(&mut parent.walk())
-                .take_while(|n| !ordered || n.end_byte() <= node.start_byte())
-                .filter(|n| {
-                    n.kind() == "property_declaration"
-                        && child(*n, "variable_declaration")
-                            .and_then(|v| child(v, "identifier"))
-                            .is_some_and(|i| text(i, src) == name)
-                })
-                .last()
-            {
-                let parts = property.children(&mut property.walk()).collect::<Vec<_>>();
-                if !parts.iter().any(|n| n.kind() == "val") {
-                    return None;
-                }
-                return parts
-                    .iter()
-                    .skip_while(|n| n.kind() != "=")
-                    .skip(1)
-                    .find(|n| !n.is_extra())
-                    .copied();
+        let ordered = matches!(parent.kind(), "block" | "lambda_literal");
+        let found = bindings(parent)
+            .into_iter()
+            .filter(|(id, binding)| {
+                !matches!(binding, Binding::Function)
+                    && text(*id, src) == name
+                    && (!ordered || id.end_byte() <= node.start_byte())
+            })
+            .last();
+        if let Some((_, binding)) = found {
+            let Binding::Value(Some(property)) = binding else {
+                return None;
+            };
+            let parts = property.children(&mut property.walk()).collect::<Vec<_>>();
+            if !parts.iter().any(|n| n.kind() == "val") {
+                return None;
             }
+            return parts
+                .iter()
+                .skip_while(|n| n.kind() != "=")
+                .skip(1)
+                .find(|n| !n.is_extra())
+                .copied();
         }
         node = parent;
     }
     None
+}
+
+enum Binding<'t> {
+    Value(Option<Node<'t>>),
+    Function,
+}
+
+/// The names a node declares for the code inside it, with the property declaring each single
+/// named value, in source order.
+fn bindings(scope: Node) -> Vec<(Node, Binding)> {
+    fn children(n: Node) -> Vec<Node> {
+        n.named_children(&mut n.walk()).collect()
+    }
+    fn variables(n: Node) -> Vec<Node> {
+        match n.kind() {
+            "variable_declaration" => child(n, "identifier").into_iter().collect(),
+            "multi_variable_declaration" => children(n)
+                .into_iter()
+                .filter_map(|v| child(v, "identifier"))
+                .collect(),
+            _ => vec![],
+        }
+    }
+    fn parameters<'t>(list: Option<Node<'t>>, kind: &str) -> Vec<(Node<'t>, Binding<'t>)> {
+        list.map(children)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|n| n.kind() == kind)
+            .filter_map(|n| child(n, "identifier"))
+            .map(|id| (id, Binding::Value(None)))
+            .collect()
+    }
+    let mut out = match scope.kind() {
+        "function_declaration" => {
+            parameters(child(scope, "function_value_parameters"), "parameter")
+        }
+        "class_declaration" => parameters(
+            child(scope, "primary_constructor").and_then(|c| child(c, "class_parameters")),
+            "class_parameter",
+        ),
+        "lambda_literal" => child(scope, "lambda_parameters")
+            .map(children)
+            .unwrap_or_default()
+            .into_iter()
+            .flat_map(variables)
+            .map(|id| (id, Binding::Value(None)))
+            .collect(),
+        "for_statement" => children(scope)
+            .into_iter()
+            .flat_map(variables)
+            .map(|id| (id, Binding::Value(None)))
+            .collect(),
+        "catch_block" => child(scope, "identifier")
+            .map(|id| (id, Binding::Value(None)))
+            .into_iter()
+            .collect(),
+        "when_expression" => child(scope, "when_subject")
+            .map(children)
+            .unwrap_or_default()
+            .into_iter()
+            .flat_map(variables)
+            .map(|id| (id, Binding::Value(None)))
+            .collect(),
+        _ => vec![],
+    };
+    if matches!(
+        scope.kind(),
+        "block" | "lambda_literal" | "class_body" | "enum_class_body" | "source_file"
+    ) {
+        let members = children(scope).into_iter().flat_map(|m| match m.kind() {
+            "companion_object" => child(m, "class_body").map(children).unwrap_or_default(),
+            _ => vec![m],
+        });
+        for member in members {
+            match member.kind() {
+                "property_declaration" => match child(member, "variable_declaration") {
+                    Some(v) => out.extend(
+                        child(v, "identifier").map(|id| (id, Binding::Value(Some(member)))),
+                    ),
+                    None => out.extend(
+                        child(member, "multi_variable_declaration")
+                            .map(variables)
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|id| (id, Binding::Value(None))),
+                    ),
+                },
+                "object_declaration" => out.extend(
+                    member
+                        .child_by_field_name("name")
+                        .map(|id| (id, Binding::Value(None))),
+                ),
+                "function_declaration" | "class_declaration" => out.extend(
+                    member
+                        .child_by_field_name("name")
+                        .map(|id| (id, Binding::Function)),
+                ),
+                _ => {}
+            }
+        }
+    }
+    out
 }
 
 /// The name positions of the top-level functions in a file, by package and name; extension

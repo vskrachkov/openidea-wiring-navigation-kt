@@ -791,3 +791,44 @@ fn default_reference_opens_the_referenced_function() {
         at("Factory.kt", 2, 4)
     );
 }
+
+const GATHER: &str = "fun gather(): (String) -> String = { it }\n";
+
+fn opens_gather(app: &str) -> bool {
+    dive(&[("Factory.kt", DIVE_FACTORY), ("App.kt", app)]) == at("App.kt", 0, 4)
+}
+
+#[test]
+fn for_loop_variable_shadows_a_val_of_the_same_name() {
+    assert!(!opens_gather(&format!(
+        "{GATHER}val input = gather()\nfun wire(xs: List<(String) -> String>) {{\n    for (input in xs) Factory(input = input)\n}}"
+    )));
+}
+
+#[test]
+fn catch_parameter_shadows_a_val_of_the_same_name() {
+    assert!(!opens_gather(&format!(
+        "{GATHER}val input = gather()\nfun wire() {{\n    try {{}} catch (input: Exception) {{ Factory(input = input) }}\n}}"
+    )));
+}
+
+#[test]
+fn destructured_lambda_parameter_shadows_a_val_of_the_same_name() {
+    assert!(!opens_gather(&format!(
+        "{GATHER}val input = gather()\nfun wire(m: Map<(String) -> String, Int>) {{\n    m.forEach {{ (input, _) -> Factory(input = input) }}\n}}"
+    )));
+}
+
+#[test]
+fn when_subject_shadows_a_val_of_the_same_name() {
+    assert!(!opens_gather(&format!(
+        "{GATHER}val input = gather()\nfun wire(x: (String) -> String) {{\n    when (val input = x) {{ else -> Factory(input = input) }}\n}}"
+    )));
+}
+
+#[test]
+fn destructuring_declaration_shadows_a_val_of_the_same_name() {
+    assert!(!opens_gather(&format!(
+        "{GATHER}val input = gather()\nfun wire(p: Pair<(String) -> String, Int>) {{\n    val (input, _) = p\n    Factory(input = input)\n}}"
+    )));
+}
