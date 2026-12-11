@@ -154,6 +154,8 @@ fn has_receiver(param: Node) -> bool {
 
 pub(super) struct Target {
     pub(super) dive: Option<Callee>,
+    pub(super) pass: Option<Outer>,
+    pub(super) hops: usize,
     pub(super) path: String,
     pub(super) call: String,
     pub(super) pos: Position,
@@ -393,6 +395,8 @@ pub(super) fn collect(
                 if let Some(&value) = positional(call).get(slot) {
                     out.push(Target {
                         dive: callee_of(value, src, fun.params[slot].receiver),
+                        pass: pass_through(value, src),
+                        hops: 0,
                         rivals: None,
                         path: path.into(),
                         call: path.into(),
@@ -416,7 +420,7 @@ pub(super) fn collect(
                 && !shadowed(callee, src)
                 || callee.kind() == "navigation_expression" && qualified(text(callee, src)) == full)
             && let Some(bound) = bind(node, src, fun)
-            && let Some((target, pos, label, container, dive)) =
+            && let Some((target, pos, label, container, dive, pass)) =
                 match bound.iter().find(|(i, _)| *i == slot) {
                     Some(&(_, value)) => Some((
                         path.to_owned(),
@@ -424,6 +428,7 @@ pub(super) fn collect(
                         concise(text(value, src)),
                         container(value, src, path),
                         callee_of(value, src, fun.params[slot].receiver),
+                        pass_through(value, src),
                     )),
                     None => fun.params[slot].default.map(|value| {
                         (
@@ -432,6 +437,7 @@ pub(super) fn collect(
                             concise(text(value, fun.src)),
                             format!("{}()", fun.name),
                             callee_of(value, fun.src, fun.params[slot].receiver),
+                            pass_through(value, fun.src),
                         )
                     }),
                 }
@@ -461,6 +467,8 @@ pub(super) fn collect(
             });
             out.push(Target {
                 dive,
+                pass,
+                hops: 0,
                 rivals,
                 path: target,
                 call: path.into(),
@@ -630,9 +638,9 @@ pub(super) fn chained(root: Node, src: &str, position: Position) -> Option<Calle
     callee_of(expression, src, false)
 }
 
-/// The initializer of the `val` an identifier reads, when it is declared in an enclosing scope of
-/// the same file and nothing in between declares the same name.
-fn val_initializer<'t>(ident: Node<'t>, src: &str) -> Option<Node<'t>> {
+/// The nearest declaration an identifier reads, with the scope declaring it, when it is in the same
+/// file; in blocks and lambdas only declarations before the identifier count.
+fn binding_of<'t>(ident: Node<'t>, src: &str) -> Option<(Node<'t>, Node<'t>, Binding<'t>)> {
     let name = unquoted(ident, src);
     let mut node = ident;
     while let Some(parent) = node.parent() {
@@ -645,26 +653,70 @@ fn val_initializer<'t>(ident: Node<'t>, src: &str) -> Option<Node<'t>> {
                     && (!ordered || id.end_byte() <= node.start_byte())
             })
             .last();
-        if let Some((_, binding)) = found {
-            let Binding::Value(Some(property)) = binding else {
-                return None;
-            };
-            let parts = property.children(&mut property.walk()).collect::<Vec<_>>();
-            if !parts.iter().any(|n| n.kind() == "val")
-                || child(property, "getter")
-                    .and_then(|g| child(g, "function_body"))
-                    .is_some()
-            {
-                return None;
-            }
-            return parts
-                .iter()
-                .skip_while(|n| n.kind() != "=")
-                .skip(1)
-                .find(|n| !n.is_extra())
-                .copied();
+        if let Some((id, binding)) = found {
+            return Some((parent, id, binding));
         }
         node = parent;
+    }
+    None
+}
+
+/// The initializer of the `val` an identifier reads, when it is declared in an enclosing scope of
+/// the same file and nothing in between declares the same name.
+fn val_initializer<'t>(ident: Node<'t>, src: &str) -> Option<Node<'t>> {
+    let (_, _, Binding::Value(Some(property))) = binding_of(ident, src)? else {
+        return None;
+    };
+    let parts = property.children(&mut property.walk()).collect::<Vec<_>>();
+    if !parts.iter().any(|n| n.kind() == "val")
+        || child(property, "getter")
+            .and_then(|g| child(g, "function_body"))
+            .is_some()
+    {
+        return None;
+    }
+    parts
+        .iter()
+        .skip_while(|n| n.kind() != "=")
+        .skip(1)
+        .find(|n| !n.is_extra())
+        .copied()
+}
+
+/// A parameter of a top-level function, by the position and names of its declaration.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Outer {
+    pub(super) line: u32,
+    pub(super) character: u32,
+    pub(super) function: String,
+    pub(super) parameter: String,
+}
+
+/// The factory parameter an argument passes along unchanged, directly or through `val`s.
+fn pass_through(value: Node, src: &str) -> Option<Outer> {
+    let mut node = value;
+    for _ in 0..MAX_UNWRAP {
+        node = match node.kind() {
+            "parenthesized_expression" => node.named_child(0)?,
+            "identifier" => match binding_of(node, src)? {
+                (_, _, Binding::Value(Some(_))) => val_initializer(node, src)?,
+                (scope, id, Binding::Value(None))
+                    if scope.kind() == "function_declaration"
+                        && scope.parent().is_some_and(|p| p.kind() == "source_file")
+                        && !scope.children(&mut scope.walk()).any(|n| n.kind() == ".") =>
+                {
+                    let position = start(id, src);
+                    return Some(Outer {
+                        line: position.line,
+                        character: position.character,
+                        function: unquoted(scope.child_by_field_name("name")?, src).into(),
+                        parameter: unquoted(id, src).into(),
+                    });
+                }
+                _ => return None,
+            },
+            _ => return None,
+        };
     }
     None
 }

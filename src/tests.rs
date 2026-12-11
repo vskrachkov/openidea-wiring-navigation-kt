@@ -731,7 +731,14 @@ fn dive_with(files: &[(&str, &str)], anchor: usize, recursive: bool) -> Option<(
     }
     let files = files
         .iter()
-        .map(|(path, src)| (format!("/project/src/main/kotlin/{path}"), src.to_string()))
+        .map(|(path, src)| {
+            let path = if path.starts_with('/') {
+                path.to_string()
+            } else {
+                format!("/project/src/main/kotlin/{path}")
+            };
+            (path, src.to_string())
+        })
         .collect::<Vec<_>>();
     for (path, src) in &files {
         mock.add_file(path, src);
@@ -1268,5 +1275,125 @@ fn recursive_deep_dive_stops_a_cycle_where_it_started() {
             ("App.kt", app)
         ]),
         at("App.kt", 0, 4)
+    );
+}
+
+const MODULE: &str = "fun Module(gather: (String) -> String) = Factory(input = gather)\n";
+const GATHER_INPUT: &str =
+    "fun GatherInput(dependency: String): (String) -> String = { value -> dependency + value }\n";
+
+#[test]
+fn recursive_deep_dive_follows_a_parameter_passed_through_to_the_outer_wiring() {
+    let app = "fun wire() {\n    Module(gather = GatherInput(\"dependency\"))\n}";
+    assert_eq!(
+        recursive_dive(&[
+            ("Factory.kt", DIVE_FACTORY),
+            ("Module.kt", MODULE),
+            ("Gather.kt", GATHER_INPUT),
+            ("App.kt", app)
+        ]),
+        at("Gather.kt", 0, 4)
+    );
+}
+
+#[test]
+fn passed_through_parameter_stays_on_the_argument_without_the_setting() {
+    let app = "fun wire() {\n    Module(gather = GatherInput(\"dependency\"))\n}";
+    assert_eq!(
+        dive(&[
+            ("Factory.kt", DIVE_FACTORY),
+            ("Module.kt", MODULE),
+            ("Gather.kt", GATHER_INPUT),
+            ("App.kt", app)
+        ]),
+        at("Module.kt", 0, 57)
+    );
+}
+
+#[test]
+fn recursive_deep_dive_follows_a_val_holding_a_passed_through_parameter() {
+    let module = "fun Module(gather: (String) -> String) {\n    val step = gather\n    Factory(input = step)\n}\n";
+    let app = "fun wire() {\n    Module(gather = GatherInput(\"dependency\"))\n}";
+    assert_eq!(
+        recursive_dive(&[
+            ("Factory.kt", DIVE_FACTORY),
+            ("Module.kt", module),
+            ("Gather.kt", GATHER_INPUT),
+            ("App.kt", app)
+        ]),
+        at("Gather.kt", 0, 4)
+    );
+}
+
+#[test]
+fn recursive_deep_dive_combines_pass_through_and_a_chain() {
+    let app = "fun wire() {\n    Module(gather = GatherInput(\"dependency\"))\n}";
+    assert_eq!(
+        recursive_dive(&[
+            ("Factory.kt", DIVE_FACTORY),
+            ("Module.kt", MODULE),
+            (
+                "App.kt",
+                CHAIN_APP.replace("Factory(input", "Module(gather").as_str()
+            ),
+            ("Impl.kt", CHAIN_IMPL),
+            ("Wire.kt", app)
+        ]),
+        at("Impl.kt", 0, 4)
+    );
+}
+
+#[test]
+fn recursive_deep_dive_shares_the_depth_limit_between_pass_through_and_a_chain() {
+    let app = "fun Factory(input: String) = Unit\nfun Module1(value: String) = Factory(input = value)\nfun Module2(value: String) = Module1(value = value)\nfun Module3(value: String) = Module2(value = value)\nfun Step0() = Step1()\nfun Step1() = Step2()\nfun Step2() = Step3()\nfun Step3() = Step4()\nfun Step4() = \"done\"\nfun wire() {\n    Module3(value = Step0())\n}";
+    assert_eq!(recursive_dive(&[("App.kt", app)]), at("App.kt", 6, 4));
+}
+
+#[test]
+fn recursive_deep_dive_stays_on_a_passed_through_parameter_nobody_wires() {
+    let app =
+        "fun Factory(input: String) = Unit\nfun Module(value: String) = Factory(input = value)";
+    assert_eq!(recursive_dive(&[("App.kt", app)]), at("App.kt", 1, 44));
+}
+
+#[test]
+fn recursive_deep_dive_lists_every_outer_wiring_when_a_pass_through_fans_out() {
+    let app = "fun Factory(input: String) = Unit\nfun Module(value: String) = Factory(input = value)\nfun First() = \"first\"\nfun Second() = \"second\"\nfun wire() {\n    Module(value = First())\n    Module(value = Second())\n}";
+    assert_eq!(recursive_dive(&[("App.kt", app)]), at("App.kt", 5, 19));
+}
+
+#[test]
+fn recursive_deep_dive_stops_at_a_parameter_passed_back_to_itself() {
+    let app = "fun Factory(input: String) = Unit\nfun Loop(value: String) {\n    Factory(input = value)\n    Loop(value = value)\n}";
+    assert_eq!(recursive_dive(&[("App.kt", app)]), at("App.kt", 3, 17));
+}
+
+#[test]
+fn recursive_deep_dive_hides_test_outer_wirings_at_each_level() {
+    let main = format!(
+        "{MODULE}{GATHER_INPUT}fun mainWire() {{\n    Module(gather = GatherInput(\"main\"))\n}}"
+    );
+    let test = "fun testWire() {\n    Module(gather = GatherInput(\"test\"))\n}";
+    assert_eq!(
+        recursive_dive(&[
+            ("Factory.kt", DIVE_FACTORY),
+            ("Main.kt", &main),
+            ("/project/src/test/kotlin/MainTest.kt", test)
+        ]),
+        at("Main.kt", 1, 4)
+    );
+}
+
+#[test]
+fn recursive_deep_dive_stays_on_the_argument_when_only_tests_wire_the_outer_parameter() {
+    let main =
+        "fun Factory(input: String) = Unit\nfun Module(value: String) = Factory(input = value)";
+    let test = "fun testWire() {\n    Module(value = \"test\")\n}";
+    assert_eq!(
+        recursive_dive(&[
+            ("Main.kt", main),
+            ("/project/src/test/kotlin/MainTest.kt", test)
+        ]),
+        at("Main.kt", 1, 44)
     );
 }

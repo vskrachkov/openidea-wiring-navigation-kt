@@ -122,6 +122,114 @@ impl Wiring {
         None
     }
 
+    /// The arguments wired to a factory parameter that are left to show: the call sites the
+    /// overload check keeps, without test sources when the setting hides them; and whether test
+    /// sources were hidden.
+    fn wirings(
+        &mut self,
+        project: &Project,
+        path: &str,
+        position: Position,
+        name: &str,
+        param: &str,
+    ) -> Result<(Vec<(bool, Target)>, bool), Error> {
+        let src = project.read_file(path)?;
+        let tree = self.parser.parse(&src, None).ok_or(Error::Cancelled)?;
+        let mut overloads = factories(tree.root_node(), &src, path)
+            .into_iter()
+            .filter(|f| f.name == name)
+            .collect::<Vec<_>>();
+        let (index, slot) = overloads
+            .iter()
+            .enumerate()
+            .find_map(|(i, f)| {
+                let slot = f
+                    .params
+                    .iter()
+                    .position(|p| p.name == param && p.position == position)?;
+                Some((i, slot))
+            })
+            .ok_or(Error::Stale)?;
+        let fun = overloads.remove(index);
+        let paths = if fun.private {
+            BTreeSet::from([path.to_owned()])
+        } else {
+            candidate_paths(project, name)?
+        };
+        let mut targets = Vec::new();
+        for candidate in paths {
+            let source = project.read_file(&candidate)?;
+            let tree = self.parser.parse(&source, None).ok_or(Error::Cancelled)?;
+            collect(
+                tree.root_node(),
+                &source,
+                &candidate,
+                &fun,
+                slot,
+                &overloads,
+                &mut targets,
+            );
+        }
+        let root = project.root()?;
+        let mut targets = targets
+            .into_iter()
+            .map(|t| (in_tests(&t.call, &root), t))
+            .collect::<Vec<_>>();
+        sort(&mut targets);
+        let mut hidden = false;
+        if host::setting_bool("showOnlyProductionTargets").unwrap_or(true) {
+            hidden = targets.iter().any(|(test, _)| *test);
+            targets.retain(|(test, _)| !test);
+        }
+        targets.retain(|(_, t)| t.rivals.as_ref().is_none_or(|r| r.fits(project, &t.call)));
+        let mut seen = BTreeSet::new();
+        targets.retain(|(_, t)| seen.insert((t.path.clone(), t.pos.line, t.pos.character)));
+        Ok((targets, hidden))
+    }
+
+    /// The arguments a target stands for: when it only passes a parameter of its own factory
+    /// along, the arguments wired to that parameter, followed within the remaining hops and
+    /// without coming back to a parameter already passed.
+    fn expand(
+        &mut self,
+        project: &Project,
+        (test, target): (bool, Target),
+        hops: usize,
+        visited: &BTreeSet<(String, kotlin::Outer)>,
+    ) -> Vec<(bool, Target)> {
+        let Some(outer) = target
+            .pass
+            .clone()
+            .filter(|_| target.hops < hops)
+            .map(|outer| (target.path.clone(), outer))
+            .filter(|key| !visited.contains(key))
+        else {
+            return vec![(test, target)];
+        };
+        let wired = self
+            .wirings(
+                project,
+                &outer.0,
+                Position::new(outer.1.line, outer.1.character),
+                &outer.1.function,
+                &outer.1.parameter,
+            )
+            .map(|(wired, _)| wired)
+            .unwrap_or_default();
+        if wired.is_empty() {
+            return vec![(test, target)];
+        }
+        let mut visited = visited.clone();
+        visited.insert(outer);
+        wired
+            .into_iter()
+            .flat_map(|(test, mut outer)| {
+                outer.hops += target.hops + 1;
+                self.expand(project, (test, outer), hops, &visited)
+            })
+            .collect()
+    }
+
     /// The function every target leads to, when they all lead to the same one.
     fn shared_implementation(
         &mut self,
@@ -129,14 +237,18 @@ impl Wiring {
         targets: &[(bool, Target)],
         hops: usize,
     ) -> Option<Place> {
-        let mut resolved: HashMap<(&Callee, &str), Option<Place>> = HashMap::new();
+        let mut resolved: HashMap<(&Callee, &str, usize), Option<Place>> = HashMap::new();
         let mut shared = None;
         for (_, target) in targets {
-            let key = (target.dive.as_ref()?, target.path.as_str());
+            let key = (
+                target.dive.as_ref()?,
+                target.path.as_str(),
+                hops.saturating_sub(target.hops),
+            );
             let place = match resolved.get(&key) {
                 Some(place) => place.clone(),
                 None => {
-                    let place = self.implementation(project, key.0, key.1, hops);
+                    let place = self.implementation(project, key.0, key.1, key.2);
                     resolved.insert(key, place.clone());
                     place
                 }
@@ -147,6 +259,17 @@ impl Wiring {
         }
         shared
     }
+}
+
+fn sort(targets: &mut [(bool, Target)]) {
+    targets.sort_by(|(a_test, a), (b_test, b)| {
+        (a_test, &a.path, a.pos.line, a.pos.character).cmp(&(
+            b_test,
+            &b.path,
+            b.pos.line,
+            b.pos.character,
+        ))
+    });
 }
 
 fn candidate_paths(project: &Project, name: &str) -> Result<BTreeSet<String>, Error> {
@@ -334,69 +457,20 @@ impl Plugin for Wiring {
         let project = ctx
             .project()
             .ok_or_else(|| Error::NotFound("Project".into()))?;
-        let src = project.read_file(&path)?;
-        let tree = self.parser.parse(&src, None).ok_or(Error::Cancelled)?;
-        let mut overloads = factories(tree.root_node(), &src, &path)
-            .into_iter()
-            .filter(|f| f.name == name)
-            .collect::<Vec<_>>();
-        let (index, slot) = overloads
-            .iter()
-            .enumerate()
-            .find_map(|(i, f)| {
-                let slot = f
-                    .params
-                    .iter()
-                    .position(|p| p.name == param && p.position == Position::new(line, col))?;
-                Some((i, slot))
-            })
-            .ok_or(Error::Stale)?;
-        let fun = overloads.remove(index);
-        let paths = if fun.private {
-            BTreeSet::from([path.clone()])
-        } else {
-            candidate_paths(&project, &name)?
-        };
-        let mut targets = Vec::new();
-        for candidate in paths {
-            let source = project.read_file(&candidate)?;
-            let tree = self.parser.parse(&source, None).ok_or(Error::Cancelled)?;
-            collect(
-                tree.root_node(),
-                &source,
-                &candidate,
-                &fun,
-                slot,
-                &overloads,
-                &mut targets,
-            );
-        }
-        let root = project.root()?;
-        let mut targets = targets
-            .into_iter()
-            .map(|t| (in_tests(&t.call, &root), t))
-            .collect::<Vec<_>>();
-        targets.sort_by(|(a_test, a), (b_test, b)| {
-            (a_test, &a.path, a.pos.line, a.pos.character).cmp(&(
-                b_test,
-                &b.path,
-                b.pos.line,
-                b.pos.character,
-            ))
-        });
-        let mut hidden = false;
-        if host::setting_bool("showOnlyProductionTargets").unwrap_or(true) {
-            hidden = targets.iter().any(|(test, _)| *test);
-            targets.retain(|(test, _)| !test);
-        }
-        targets.retain(|(_, t)| t.rivals.as_ref().is_none_or(|r| r.fits(&project, &t.call)));
-        let mut seen = BTreeSet::new();
-        targets.retain(|(_, t)| seen.insert((t.path.clone(), t.pos.line, t.pos.character)));
+        let (targets, hidden) =
+            self.wirings(&project, &path, Position::new(line, col), &name, &param)?;
         let hops = if host::setting_bool("recursiveDeepDive").unwrap_or(false) {
             MAX_HOPS
         } else {
             0
         };
+        let mut seen = BTreeSet::new();
+        let mut targets = targets
+            .into_iter()
+            .flat_map(|target| self.expand(&project, target, hops, &BTreeSet::new()))
+            .filter(|(_, t)| seen.insert((t.path.clone(), t.pos.line, t.pos.character)))
+            .collect::<Vec<_>>();
+        sort(&mut targets);
         if let Some((path, line, character)) = self.shared_implementation(&project, &targets, hops)
         {
             host::open_location(&path, line, character)?;

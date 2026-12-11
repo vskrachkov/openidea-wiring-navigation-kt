@@ -9,7 +9,7 @@
     "recursiveDeepDive": {
       "type": "boolean",
       "title": "Recursive deep dive",
-      "description": "Follow the opened function further while its body only hands over to another project function, up to 5 steps.",
+      "description": "Follow arguments that only pass a factory parameter along to the arguments wired to it, and functions that only hand over to another project function, up to 5 steps in all.",
       "default": false
     }
   }
