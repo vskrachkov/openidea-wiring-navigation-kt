@@ -1397,3 +1397,61 @@ fn recursive_deep_dive_stays_on_the_argument_when_only_tests_wire_the_outer_para
         at("Main.kt", 1, 44)
     );
 }
+
+const STEP: &str = "fun Step(\n    input: String,\n    handler: (String) -> String = ::handle,\n) = Inner(\n    value = input,\n    callback = handler,\n)\n";
+const INNER: &str = "fun Inner(\n    value: String,\n    callback: (String) -> String,\n) = callback(value.trim())\n";
+
+#[test]
+fn recursive_deep_dive_follows_a_function_value_passed_along_into_its_invocation() {
+    assert_eq!(
+        recursive_dive(&[
+            ("Handle.kt", HANDLE),
+            ("Step.kt", STEP),
+            ("Inner.kt", INNER)
+        ]),
+        at("Inner.kt", 3, 13)
+    );
+}
+
+#[test]
+fn function_value_passed_along_is_not_followed_without_the_setting() {
+    assert_eq!(
+        dive(&[
+            ("Handle.kt", HANDLE),
+            ("Step.kt", STEP),
+            ("Inner.kt", INNER)
+        ]),
+        None
+    );
+}
+
+#[test]
+fn recursive_deep_dive_follows_a_function_value_passed_along_by_position() {
+    let step = "fun Step(handler: (String) -> String = ::handle) = Inner(\"x\", handler)\n";
+    assert_eq!(
+        recursive_dive(&[
+            ("Handle.kt", HANDLE),
+            ("Step.kt", step),
+            ("Inner.kt", INNER)
+        ]),
+        at("Inner.kt", 3, 13)
+    );
+}
+
+#[test]
+fn recursive_deep_dive_stops_a_function_value_passed_back_and_forth() {
+    let app = "fun Outer(handler: (String) -> String = ::handle): String = Inner(handler)\nfun Inner(callback: (String) -> String): String {\n    Outer(callback)\n    return callback(\"x\")\n}\n";
+    assert_eq!(
+        recursive_dive(&[("Handle.kt", HANDLE), ("App.kt", app)]),
+        at("App.kt", 3, 20)
+    );
+}
+
+#[test]
+fn recursive_deep_dive_shares_the_depth_limit_between_a_passed_along_function_value_and_a_chain() {
+    let app = "fun Outer(\n    handler: (String) -> String = ::handle,\n) = Inner(\n    callback = handler,\n)\nfun Inner(\n    callback: (String) -> String,\n) = callback(Step0())\nfun Step0() = Step1()\nfun Step1() = Step2()\nfun Step2() = Step3()\nfun Step3() = Step4()\nfun Step4() = Step5()\nfun Step5() = Step6()\nfun Step6() = \"done\"\nfun wire() {\n    Outer()\n}\n";
+    assert_eq!(
+        recursive_dive(&[("Handle.kt", HANDLE), ("App.kt", app)]),
+        at("App.kt", 12, 4)
+    );
+}

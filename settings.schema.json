@@ -9,7 +9,7 @@
     "recursiveDeepDive": {
       "type": "boolean",
       "title": "Recursive deep dive",
-      "description": "Follow arguments that only pass a factory parameter along to the arguments wired to it, and functions that only hand over to another project function, up to 5 steps in all.",
+      "description": "Follow arguments that only pass a factory parameter along to the arguments wired to it, function values passed on to another factory into its invocations, and functions that only hand over to another project function, up to 5 steps in all.",
       "default": false
     }
   }

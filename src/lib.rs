@@ -7,7 +7,9 @@ use std::collections::{BTreeSet, HashMap};
 use tree_sitter::Parser;
 
 mod kotlin;
-use kotlin::{Callee, Rivals, Target, chained, collect, factories, top_level_declarations};
+use kotlin::{
+    Callee, Rivals, Target, chained, collect, factories, handed_over, top_level_declarations,
+};
 
 struct Wiring {
     parser: Parser,
@@ -132,6 +134,7 @@ impl Wiring {
         position: Position,
         name: &str,
         param: &str,
+        hops: usize,
     ) -> Result<(Vec<(bool, Target)>, bool), Error> {
         let src = project.read_file(path)?;
         let tree = self.parser.parse(&src, None).ok_or(Error::Cancelled)?;
@@ -157,10 +160,11 @@ impl Wiring {
             candidate_paths(project, name)?
         };
         let mut targets = Vec::new();
+        let mut handoffs = Vec::new();
         for candidate in paths {
             let source = project.read_file(&candidate)?;
             let tree = self.parser.parse(&source, None).ok_or(Error::Cancelled)?;
-            collect(
+            handoffs.extend(collect(
                 tree.root_node(),
                 &source,
                 &candidate,
@@ -168,7 +172,42 @@ impl Wiring {
                 slot,
                 &overloads,
                 &mut targets,
-            );
+            ));
+        }
+        let mut visited = BTreeSet::new();
+        while let Some(handoff) = handoffs.pop() {
+            if handoff.hops >= hops {
+                continue;
+            }
+            let Some((inner, line, character)) =
+                self.declaration(project, &handoff.callee, &handoff.path)
+            else {
+                continue;
+            };
+            let Ok(source) = project.read_file(&inner) else {
+                continue;
+            };
+            let Some(tree) = self.parser.parse(&source, None) else {
+                continue;
+            };
+            let mut found = Vec::new();
+            let Some((receiving, next)) = handed_over(
+                tree.root_node(),
+                &source,
+                &inner,
+                Position::new(line, character),
+                &handoff.arg,
+                &fun,
+                slot,
+                handoff.hops + 1,
+                &mut found,
+            ) else {
+                continue;
+            };
+            if visited.insert((inner.clone(), receiving.line, receiving.character)) {
+                targets.extend(found);
+                handoffs.extend(next);
+            }
         }
         let root = project.root()?;
         let mut targets = targets
@@ -213,6 +252,7 @@ impl Wiring {
                 Position::new(outer.1.line, outer.1.character),
                 &outer.1.function,
                 &outer.1.parameter,
+                hops - target.hops - 1,
             )
             .map(|(wired, _)| wired)
             .unwrap_or_default();
@@ -457,13 +497,19 @@ impl Plugin for Wiring {
         let project = ctx
             .project()
             .ok_or_else(|| Error::NotFound("Project".into()))?;
-        let (targets, hidden) =
-            self.wirings(&project, &path, Position::new(line, col), &name, &param)?;
         let hops = if host::setting_bool("recursiveDeepDive").unwrap_or(false) {
             MAX_HOPS
         } else {
             0
         };
+        let (targets, hidden) = self.wirings(
+            &project,
+            &path,
+            Position::new(line, col),
+            &name,
+            &param,
+            hops,
+        )?;
         let mut seen = BTreeSet::new();
         let mut targets = targets
             .into_iter()

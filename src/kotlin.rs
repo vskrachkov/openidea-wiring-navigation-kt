@@ -274,14 +274,38 @@ fn bind<'a>(call: Node<'a>, src: &str, fun: &Factory) -> Option<Vec<(usize, Node
     Some(order.into_iter().map(|i| (i, values[i].unwrap())).collect())
 }
 
-fn invocations<'t>(function: Node<'t>, name: &str, src: &str) -> Vec<Node<'t>> {
-    let mut out = Vec::new();
+/// Whether a name read inside a function reaches past every scope between them.
+fn reaches(ident: Node, function: Node, name: &str, src: &str) -> bool {
+    !std::iter::successors(ident.parent(), |n| n.parent())
+        .take_while(|n| n.id() != function.id())
+        .any(|scope| {
+            bindings(scope)
+                .iter()
+                .any(|(id, _)| unquoted(*id, src) == name)
+        })
+}
+
+fn walk<'t>(function: Node<'t>, mut visit: impl FnMut(Node<'t>)) {
     let Some(body) = child(function, "function_body") else {
-        return out;
+        return;
     };
     let mut cursor = body.walk();
     loop {
-        let node = cursor.node();
+        visit(cursor.node());
+        if cursor.goto_first_child() {
+            continue;
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return;
+            }
+        }
+    }
+}
+
+fn invocations<'t>(function: Node<'t>, name: &str, src: &str) -> Vec<Node<'t>> {
+    let mut out = Vec::new();
+    walk(function, |node| {
         if node.kind() == "call_expression"
             && !takes_trailing_lambda(node)
             && let Some(callee) = head(node).named_child(0)
@@ -298,25 +322,135 @@ fn invocations<'t>(function: Node<'t>, name: &str, src: &str) -> Vec<Node<'t>> {
                 _ => None,
             }
             && unquoted(ident, src) == name
-            && !std::iter::successors(ident.parent(), |n| n.parent())
-                .take_while(|n| n.id() != function.id())
-                .any(|scope| {
-                    bindings(scope)
-                        .iter()
-                        .any(|(id, _)| unquoted(*id, src) == name)
-                })
+            && reaches(ident, function, name, src)
         {
             out.push(node);
         }
-        if cursor.goto_first_child() {
-            continue;
-        }
-        while !cursor.goto_next_sibling() {
-            if !cursor.goto_parent() {
-                return out;
+    });
+    out
+}
+
+/// The argument of a call a value is passed as: by its name, or by its position.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Arg {
+    Named(String),
+    Positional(usize),
+}
+
+/// A function value passed whole as an argument of a call to a top-level function.
+pub(super) struct Handoff {
+    pub(super) callee: Callee,
+    pub(super) arg: Arg,
+    pub(super) path: String,
+    pub(super) hops: usize,
+}
+
+fn handoffs(function: Node, name: &str, src: &str, path: &str, hops: usize) -> Vec<Handoff> {
+    let mut out = Vec::new();
+    walk(function, |node| {
+        if node.kind() == "identifier"
+            && unquoted(node, src) == name
+            && let Some(argument) = node.parent().filter(|n| n.kind() == "value_argument")
+            && let mut parts = argument
+                .named_children(&mut argument.walk())
+                .filter(|n| !n.is_extra())
+                .collect::<Vec<_>>()
+            && parts.pop().is_some_and(|value| value.id() == node.id())
+            && let Some(arguments) = argument.parent()
+            && let Some(call) = arguments.parent().filter(|n| n.kind() == "call_expression")
+            && let Some(callee) = call.named_child(0)
+            && reaches(node, function, name, src)
+            && let Some(callee) = named(callee.kind() == "identifier", callee, src)
+            && let Some(arg) = match parts.as_slice() {
+                [] => arguments
+                    .named_children(&mut arguments.walk())
+                    .filter(|n| n.kind() == "value_argument")
+                    .position(|n| n.id() == argument.id())
+                    .map(Arg::Positional),
+                [label] => Some(Arg::Named(unquoted(*label, src).into())),
+                _ => None,
             }
+        {
+            out.push(Handoff {
+                callee,
+                arg,
+                path: path.into(),
+                hops,
+            });
+        }
+    });
+    out
+}
+
+/// The arguments at a slot of every invocation of a function value inside a function, and where
+/// the function passes the value on.
+fn function_value(
+    function: Node,
+    name: &str,
+    src: &str,
+    path: &str,
+    slot: usize,
+    receiver: bool,
+    hops: usize,
+    out: &mut Vec<Target>,
+) -> Vec<Handoff> {
+    for call in invocations(function, name, src) {
+        if let Some(&value) = positional(call).get(slot) {
+            out.push(Target {
+                dive: callee_of(value, src, receiver),
+                pass: pass_through(value, src),
+                hops,
+                rivals: None,
+                path: path.into(),
+                call: path.into(),
+                pos: start(value, src),
+                label: concise(text(value, src)),
+                container: container(value, src, path),
+            });
         }
     }
+    handoffs(function, name, src, path, hops)
+}
+
+/// Follows a handoff to the top-level function declared at a position: the arguments its
+/// invocations of the receiving parameter put at a slot, and where it passes the value on.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn handed_over<'a>(
+    root: Node<'a>,
+    src: &'a str,
+    path: &'a str,
+    at: Position,
+    arg: &Arg,
+    fun: &Factory,
+    slot: usize,
+    hops: usize,
+    out: &mut Vec<Target>,
+) -> Option<(Position, Vec<Handoff>)> {
+    let function = factories(root, src, path).into_iter().find(|f| {
+        f.node
+            .child_by_field_name("name")
+            .is_some_and(|id| start(id, src) == at)
+    })?;
+    let vararg = function.params.iter().position(|p| p.vararg);
+    let param = match arg {
+        Arg::Named(name) => function.params.iter().find(|p| p.name == name)?,
+        Arg::Positional(i) if vararg.is_none_or(|v| *i < v) => function.params.get(*i)?,
+        Arg::Positional(_) => return None,
+    };
+    if param.vararg {
+        return None;
+    }
+    let handoffs = function_value(
+        function.node,
+        param.name,
+        src,
+        path,
+        slot,
+        fun.params[slot].receiver,
+        hops,
+        out,
+    );
+    Some((param.position, handoffs))
 }
 
 fn positional(call: Node) -> Vec<Node> {
@@ -360,7 +494,8 @@ pub(super) fn collect(
     slot: usize,
     overloads: &[Factory],
     out: &mut Vec<Target>,
-) {
+) -> Vec<Handoff> {
+    let mut handed = Vec::new();
     let full = if fun.package.is_empty() {
         fun.name.to_owned()
     } else {
@@ -391,21 +526,16 @@ pub(super) fn collect(
             if !names.contains(unquoted(ident, src)) || shadowed(ident, src) {
                 continue;
             }
-            for call in invocations(host.node, param.name, src) {
-                if let Some(&value) = positional(call).get(slot) {
-                    out.push(Target {
-                        dive: callee_of(value, src, fun.params[slot].receiver),
-                        pass: pass_through(value, src),
-                        hops: 0,
-                        rivals: None,
-                        path: path.into(),
-                        call: path.into(),
-                        pos: start(value, src),
-                        label: concise(text(value, src)),
-                        container: container(value, src, path),
-                    });
-                }
-            }
+            handed.extend(function_value(
+                host.node,
+                param.name,
+                src,
+                path,
+                slot,
+                fun.params[slot].receiver,
+                0,
+                out,
+            ));
         }
     }
     // Walk iteratively so nested expressions do not consume the Wasm stack.
@@ -482,7 +612,7 @@ pub(super) fn collect(
         }
         while !cursor.goto_next_sibling() {
             if !cursor.goto_parent() {
-                return;
+                return handed;
             }
         }
     }

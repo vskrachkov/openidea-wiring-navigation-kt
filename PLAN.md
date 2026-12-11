@@ -97,9 +97,16 @@ The v0.1.59 plugin host loaded the compiled tree-sitter component and returned t
   `fn`, `fn`'s parameters also list the positional arguments of `p(...)` and `p.invoke(...)` calls
   in that function's body. Calls where a local declaration hides `p` are skipped.
 
-### Phase 7 — Recursive deep-dive (≈ `e5fa299` … `b731601`, `5248f93`, `7c962a9`)
-- Follow factory chains, pass-through parameters and function values with a depth bound and cycle detection;
-  setting "Recursive deep dive".
+### Phase 7 — Recursive deep-dive (≈ `e5fa299` … `b731601`, `5248f93`, `7c962a9`) — Done
+- Setting "Recursive deep dive", off by default. When on, up to 5 hops shared by:
+  - pass-through: an argument that is a parameter of its own top-level factory (directly or via `val`s) is
+    replaced by the arguments wired to that parameter, filtered by the test-source setting at each level;
+  - function values: a parameter defaulting to `::fn` passed whole to another top-level function is followed
+    into that function's invocations of the receiving parameter;
+  - chains: the opened function is followed while its body is a single expression, or a single `return`,
+    that resolves to another project function.
+- Cycles stop where they come back. Pass-along needs the receiving function to resolve to exactly one
+  declaration, so overloaded receivers are not followed.
 
 ### Phase 8 — Packaging & release (≈ `857f146`, `5c6dfe3`)
 - `openidea-plugin build` followed by `openidea-plugin pack` → `.oiplugin`; GitHub Actions release asset; optional listing in `l0ng-ai/openidea-plugins`.
