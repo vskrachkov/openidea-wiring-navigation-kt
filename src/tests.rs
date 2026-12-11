@@ -970,3 +970,47 @@ fn property_of_the_same_name_stays_on_the_argument() {
         at("App.kt", 3, 29)
     );
 }
+
+#[test]
+fn star_imported_function_is_opened() {
+    let app =
+        "package app\nimport wire.Factory\nimport impl.*\nfun wire() = Factory(input = gather())\n";
+    assert_eq!(
+        dive(&[
+            ("Factory.kt", WIRE_FACTORY),
+            ("Impl.kt", IMPL_GATHER),
+            ("App.kt", app)
+        ]),
+        at("Impl.kt", 1, 4)
+    );
+}
+
+#[test]
+fn function_imported_under_an_alias_is_opened() {
+    let app = "package app\nimport wire.Factory\nimport impl.gather as g\nfun wire() = Factory(input = g())\n";
+    assert_eq!(
+        dive(&[
+            ("Factory.kt", WIRE_FACTORY),
+            ("Impl.kt", IMPL_GATHER),
+            ("App.kt", app)
+        ]),
+        at("Impl.kt", 1, 4)
+    );
+}
+
+#[test]
+fn overloaded_function_stays_on_the_argument() {
+    assert!(!opens_gather(&format!(
+        "{GATHER}fun gather(x: Int): (String) -> String = {{ it }}\nfun wire() = Factory(input = gather())\n"
+    )));
+}
+
+#[test]
+fn default_and_explicit_argument_reaching_different_functions_are_listed() {
+    let factory = "fun one(): (String) -> String = { it }\nfun Factory(input: (String) -> String = one()) = Unit\n";
+    let app = "fun two(): (String) -> String = { it }\nfun wire() {\n    Factory()\n    Factory(input = two())\n}";
+    assert_eq!(
+        dive(&[("Factory.kt", factory), ("App.kt", app)]),
+        at("App.kt", 3, 20)
+    );
+}
