@@ -55,6 +55,7 @@ pub(super) struct Parameter<'a> {
     default: Option<Node<'a>>,
     type_text: &'a str,
     receiver: bool,
+    pub(super) vararg: bool,
 }
 pub(super) struct Factory<'a> {
     pub(super) name: &'a str,
@@ -82,13 +83,6 @@ pub(super) fn factories<'a>(root: Node<'a>, src: &'a str, path: &'a str) -> Vec<
             continue;
         };
         let mut params = Vec::new();
-        // Varargs require a different positional binding rule.
-        if list.named_children(&mut list.walk()).any(|n| {
-            n.kind() == "parameter_modifiers"
-                && text(n, src).split_whitespace().any(|s| s == "vararg")
-        }) {
-            continue;
-        }
         for param in list
             .named_children(&mut list.walk())
             .filter(|n| n.kind() == "parameter")
@@ -97,6 +91,10 @@ pub(super) fn factories<'a>(root: Node<'a>, src: &'a str, path: &'a str) -> Vec<
                 continue;
             };
             let receiver = has_receiver(param);
+            let vararg = param
+                .prev_named_sibling()
+                .filter(|n| n.kind() == "parameter_modifiers")
+                .is_some_and(|n| text(n, src).split_whitespace().any(|s| s == "vararg"));
             let mut next = param.next_sibling();
             while next.is_some_and(|n| n.is_extra()) {
                 next = next.and_then(|n| n.next_sibling());
@@ -119,6 +117,7 @@ pub(super) fn factories<'a>(root: Node<'a>, src: &'a str, path: &'a str) -> Vec<
                     .unwrap_or(""),
                 default,
                 receiver,
+                vararg,
             });
         }
         out.push(Factory {
@@ -224,6 +223,7 @@ fn container(node: Node, src: &str, path: &str) -> String {
 fn bind<'a>(call: Node<'a>, src: &str, fun: &Factory) -> Option<Vec<(usize, Node<'a>)>> {
     let mut values = vec![None; fun.params.len()];
     let mut order = Vec::new();
+    let vararg = fun.params.iter().position(|p| p.vararg);
     if let Some(args) = child(head(call), "value_arguments") {
         for (i, arg) in args
             .named_children(&mut args.walk())
@@ -236,13 +236,16 @@ fn bind<'a>(call: Node<'a>, src: &str, fun: &Factory) -> Option<Vec<(usize, Node
                 .collect::<Vec<_>>();
             let value = parts.pop()?;
             let index = match parts.as_slice() {
-                [] => i,
+                [] => vararg.filter(|v| i >= *v).unwrap_or(i),
                 [name] => fun
                     .params
                     .iter()
                     .position(|p| p.name == unquoted(*name, src))?,
                 _ => return None,
             };
+            if Some(index) == vararg {
+                continue;
+            }
             if values.get_mut(index)?.replace(value).is_some() {
                 return None;
             }
@@ -251,7 +254,7 @@ fn bind<'a>(call: Node<'a>, src: &str, fun: &Factory) -> Option<Vec<(usize, Node
     }
     if let Some(lambda) = child(call, "annotated_lambda") {
         let last = fun.params.len().checked_sub(1)?;
-        if values[last].replace(lambda).is_some() {
+        if Some(last) == vararg || values[last].replace(lambda).is_some() {
             return None;
         }
         order.push(last);
@@ -260,7 +263,7 @@ fn bind<'a>(call: Node<'a>, src: &str, fun: &Factory) -> Option<Vec<(usize, Node
         .params
         .iter()
         .zip(&values)
-        .any(|(p, v)| p.default.is_none() && v.is_none())
+        .any(|(p, v)| p.default.is_none() && !p.vararg && v.is_none())
     {
         return None;
     }

@@ -30,7 +30,7 @@ impl LanguageFeatures for Wiring {
         };
         let mut actions = Vec::new();
         for fun in factories(tree.root_node(), &doc.text, &doc.path) {
-            for p in fun.params {
+            for p in fun.params.into_iter().filter(|p| !p.vararg) {
                 let pos = p.position;
                 actions.push(GutterAction {
                     line: pos.line,

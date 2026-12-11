@@ -154,11 +154,14 @@ fn stale_declarations_and_incomplete_searches_do_not_navigate() {
 }
 
 fn anchors(src: &str) -> Vec<String> {
-    let mut plugin = Wiring::default();
-    let tree = plugin.parser.parse(src, None).unwrap();
-    factories(tree.root_node(), src, "/project/Factory.kt")
-        .iter()
-        .flat_map(|f| f.params.iter().map(|p| format!("{}.{}", f.name, p.name)))
+    Wiring::default()
+        .gutter_actions(&doc(src))
+        .into_iter()
+        .map(|a| {
+            let (_, _, _, name, param): (String, u32, u32, String, String) =
+                serde_json::from_str(a.argument.as_deref().unwrap()).unwrap();
+            format!("{name}.{param}")
+        })
         .collect()
 }
 
@@ -262,6 +265,19 @@ fn backticked_and_split_names_are_wired() {
         wired(decl, "x", &["fun run() = a\n    .Factory(42)"]),
         ["42"]
     );
+}
+
+#[test]
+fn parameters_around_a_vararg_are_anchors_and_wired() {
+    let decl = "fun Factory(dep: Int, vararg labels: String, tail: Int = 3) = dep";
+    assert_eq!(anchors(decl), ["Factory.dep", "Factory.tail"]);
+    let calls = [
+        "fun a() = Factory(1, \"x\", \"y\")",
+        "fun b() = Factory(2, *arr, tail = 4)",
+        "fun c() = Factory(5)",
+    ];
+    assert_eq!(wired(decl, "dep", &calls), ["1", "2", "5"]);
+    assert_eq!(wired(decl, "tail", &calls), ["3", "4", "3"]);
 }
 
 #[test]
