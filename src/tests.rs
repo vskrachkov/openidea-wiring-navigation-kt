@@ -1559,3 +1559,12 @@ fn local_function_hides_calls_inside_its_own_body() {
     let call = "fun wire() {\n    fun factory(x: Int): Int = if (x > 0) factory(x - 1) else 0\n}";
     assert!(wired(decl, "x", &[call]).is_empty());
 }
+
+#[test]
+fn recursive_deep_dive_keeps_the_shortest_route_to_a_function_value() {
+    let app = "fun start(p: (Int) -> Int = ::factory) {\n    join(p)\n    a(p)\n}\nfun a(p: (Int) -> Int) = b(p)\nfun b(p: (Int) -> Int) = c(p)\nfun c(p: (Int) -> Int) = d(p)\nfun d(p: (Int) -> Int) = join(p)\nfun join(p: (Int) -> Int) = leaf(p)\nfun leaf(p: (Int) -> Int) = p(7)\n";
+    assert_eq!(
+        recursive_dive(&[("Factory.kt", "fun factory(x: Int) = x\n"), ("App.kt", app)]),
+        at("App.kt", 9, 30)
+    );
+}

@@ -3,7 +3,7 @@ use openidea_plugin::{
     Error, Invocation, NotificationLevel, PickItem, Plugin, Position, Project, TextQuery, host,
     register_plugin,
 };
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use tree_sitter::Parser;
 
 mod kotlin;
@@ -184,7 +184,7 @@ impl Wiring {
             candidate_paths(project, name)?
         };
         let mut targets = Vec::new();
-        let mut handoffs = Vec::new();
+        let mut handoffs = VecDeque::new();
         for candidate in paths {
             let source = project.read_file(&candidate)?;
             let tree = self.parser.parse(&source, None).ok_or(Error::Cancelled)?;
@@ -200,7 +200,7 @@ impl Wiring {
             ));
         }
         let mut visited = BTreeSet::new();
-        while let Some(handoff) = handoffs.pop() {
+        while let Some(handoff) = handoffs.pop_front() {
             if handoff.hops >= hops {
                 continue;
             }
