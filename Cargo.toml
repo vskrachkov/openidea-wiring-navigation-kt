@@ -8,6 +8,7 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+serde_json = "1"
 tree-sitter = "0.25.10"
 tree-sitter-kotlin-ng = "1.1.0"
 openidea-plugin = { git = "https://github.com/l0ng-ai/openidea", tag = "v0.1.59" }

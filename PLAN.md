@@ -32,6 +32,15 @@ The original `wire#pkg.Fn#a#` alias scheme also assumed an arbitrary prefix matc
 
 **Decision.** Use tree-sitter for Kotlin syntax. For the production navigation path, prototype an explicit gutter action that resolves candidates across all modules. The document indexer alone fails the multi-module acceptance case. The next acceptance check is one chooser containing both calls to `modular` and another containing both calls to `mixed`. Check for unsaved editor changes and measure project-scan latency before committing to the scan strategy.
 
+**Gutter-action result.** The plugin now contributes a `gutter-actions` provider instead of a document indexer. Clicking a parameter's action runs the `navigate` command. The command searches the project's `.kt` files for the factory name, or only the declaring file when the factory is private. It parses each candidate file with tree-sitter and binds named, positional and trailing-lambda arguments. Calls with the wrong arity or a duplicate binding are skipped. The command opens one target directly, or shows a chooser anchored at the parameter. In the v0.1.59 host:
+
+| Factory | Result |
+|---|---|
+| `modular` | The chooser lists both `Application.kt:4:23` and `Wiring.kt:3:21` (6.1 ms). |
+| `mixed` | The chooser lists the named argument, the positional argument and a call that exists only in an unsaved editor buffer (3.8 ms). |
+
+The acceptance check passes, so the gutter action becomes the navigation path. The timings cover the small fixture only.
+
 ## Building the spike
 
 The plugin pins the SDK to OpenIDEA v0.1.59. The Kotlin grammar is `tree-sitter-kotlin-ng` 1.1.0 with tree-sitter 0.25.10, the same pair used by this OpenIDEA release. Building the C grammar requires the WASI SDK. The project toolchain file supplies the Rust target. On the development machine:

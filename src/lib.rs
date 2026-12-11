@@ -1,7 +1,13 @@
-use openidea_plugin::indexing::{Alias, Anchor, Document, DocumentIndexer, Edges};
-use openidea_plugin::{Error, Invocation, Plugin, Position, Range, register_plugin};
+use openidea_plugin::language_features::{Document, GutterAction, LanguageFeatures};
+use openidea_plugin::{
+    Error, Invocation, NotificationLevel, PickItem, Plugin, Position, Project, TextQuery, host,
+    register_plugin,
+};
+use std::collections::BTreeSet;
+use tree_sitter::Parser;
 
-use tree_sitter::{Node, Parser};
+mod kotlin;
+use kotlin::{Target, collect, factories};
 
 struct Wiring {
     parser: Parser,
@@ -17,177 +23,145 @@ impl Default for Wiring {
     }
 }
 
+impl LanguageFeatures for Wiring {
+    fn gutter_actions(&mut self, doc: &Document) -> Vec<GutterAction> {
+        let Some(tree) = self.parser.parse(&doc.text, None) else {
+            return vec![];
+        };
+        let mut actions = Vec::new();
+        for fun in factories(tree.root_node(), &doc.text) {
+            for p in fun.params {
+                let pos = p.position;
+                actions.push(GutterAction {
+                    line: pos.line,
+                    icon: Some("navigate".into()),
+                    tooltip: format!("Find wired arguments for {}.{}", fun.name, p.name),
+                    command: "navigate".into(),
+                    argument: Some(
+                        serde_json::json!([doc.path, pos.line, pos.character, fun.name, p.name])
+                            .to_string(),
+                    ),
+                });
+            }
+        }
+        actions
+    }
+}
+
+fn candidate_paths(project: &Project, name: &str) -> Result<BTreeSet<String>, Error> {
+    let search = project.search_text(
+        &TextQuery {
+            pattern: name.trim_matches('`').to_owned(),
+            regex: false,
+            case_sensitive: true,
+            whole_word: name.chars().all(|ch| ch.is_alphanumeric() || ch == '_'),
+            include: vec!["**/*.kt".into()],
+            exclude: vec![],
+        },
+        10_000,
+    )?;
+    if search.limit_hit {
+        return Err(Error::Failed(format!(
+            "Too many matches for {name} to list all wired arguments"
+        )));
+    }
+    Ok(search
+        .matches
+        .into_iter()
+        .map(|m| m.location.path)
+        .collect())
+}
+
+impl Target {
+    fn pick_item(&self, index: usize, root: &str) -> PickItem {
+        let path = std::path::Path::new(&self.path);
+        let relative = path.strip_prefix(root).unwrap_or(path);
+        PickItem::new(&index.to_string(), &self.label).description(&format!(
+            "{}:{}:{}",
+            relative.display(),
+            self.pos.line + 1,
+            self.pos.character + 1
+        ))
+    }
+}
+
 impl Plugin for Wiring {
     fn run_command(
         &mut self,
         id: &str,
-        _: &Invocation,
-        _: Option<&str>,
+        ctx: &Invocation,
+        arg: Option<&str>,
     ) -> Result<Option<String>, Error> {
-        Err(Error::NotFound(id.into()))
-    }
-}
-
-// Fixed keys isolate the host tests from Phase 1 name and overload resolution.
-const FACTORIES: &[&str] = &["direct", "choose", "chained", "modular", "mixed"];
-
-fn child<'a>(parent: Node<'a>, kind: &str) -> Option<Node<'a>> {
-    parent
-        .named_children(&mut parent.walk())
-        .find(|node| node.kind() == kind)
-}
-
-fn anchor(key: String, node: Node, source: &str) -> Anchor {
-    fn position(byte: usize, point: tree_sitter::Point, source: &str) -> Position {
-        Position {
-            line: point.row as u32,
-            character: source[byte - point.column..byte].encode_utf16().count() as u32,
+        if id != "navigate" {
+            return Err(Error::NotFound(id.into()));
         }
-    }
-    Anchor {
-        key,
-        range: Range {
-            start: position(node.start_byte(), node.start_position(), source),
-            end: position(node.end_byte(), node.end_position(), source),
-        },
-    }
-}
-
-fn alias(from: &str, to: &str) -> Alias {
-    Alias {
-        prefix: format!("{from}#"),
-        target: format!("{to}#"),
-    }
-}
-
-impl DocumentIndexer for Wiring {
-    fn index(&mut self, doc: &Document) -> Edges {
-        let mut edges = Edges::default();
-        let source = doc.text.as_str();
-        let Some(tree) = self.parser.parse(source, None) else {
-            return edges;
+        let (path, line, col, name, param): (String, u32, u32, String, String) =
+            serde_json::from_str(arg.unwrap_or(""))
+                .map_err(|_| Error::Invalid("Expected a factory parameter".into()))?;
+        let project = ctx
+            .project()
+            .ok_or_else(|| Error::NotFound("Project".into()))?;
+        let src = project.read_file(&path)?;
+        let tree = self.parser.parse(&src, None).ok_or(Error::Cancelled)?;
+        let (fun, slot) = factories(tree.root_node(), &src)
+            .into_iter()
+            .filter(|f| f.name == name)
+            .find_map(|f| {
+                let slot = f
+                    .params
+                    .iter()
+                    .position(|p| p.name == param && p.position == Position::new(line, col))?;
+                Some((f, slot))
+            })
+            .ok_or(Error::Stale)?;
+        let paths = if fun.private {
+            BTreeSet::from([path.clone()])
+        } else {
+            candidate_paths(&project, &name)?
         };
-        let root = tree.root_node();
-        let text = |node: Node| &source[node.byte_range()];
-        if child(root, "package_header")
-            .and_then(|n| child(n, "qualified_identifier"))
-            .map(text)
-            != Some("lety.wiring.spike")
-        {
-            return edges;
+        let mut targets = Vec::new();
+        for candidate in paths {
+            let source = project.read_file(&candidate)?;
+            let tree = self.parser.parse(&source, None).ok_or(Error::Cancelled)?;
+            collect(
+                tree.root_node(),
+                &source,
+                &candidate,
+                &fun,
+                slot,
+                &mut targets,
+            );
         }
-        for node in root.named_children(&mut root.walk()) {
-            match node.kind() {
-                "function_declaration" => {
-                    let Some(name) = node.child_by_field_name("name").map(text) else {
-                        continue;
-                    };
-                    if !FACTORIES.contains(&name) {
-                        continue;
-                    }
-                    let Some(param) = child(node, "function_value_parameters")
-                        .and_then(|n| child(n, "parameter"))
-                        .and_then(|n| child(n, "identifier"))
-                    else {
-                        continue;
-                    };
-                    edges
-                        .markers
-                        .push(anchor(format!("{name}#{}", text(param)), param, source));
-                    if name == "mixed" {
-                        edges.aliases.push(alias("mixed", "slot"));
-                    }
-                }
-                "property_declaration" => {
-                    let Some(call) = child(node, "call_expression") else {
-                        continue;
-                    };
-                    let Some(name) = child(call, "identifier").map(text) else {
-                        continue;
-                    };
-                    if !FACTORIES.contains(&name) {
-                        continue;
-                    }
-                    let Some(arg) =
-                        child(call, "value_arguments").and_then(|n| child(n, "value_argument"))
-                    else {
-                        continue;
-                    };
-                    let Some(value) = arg.named_child(arg.named_child_count().saturating_sub(1))
-                    else {
-                        continue;
-                    };
-                    let key = match name {
-                        "chained" => {
-                            edges.aliases.extend([
-                                alias("chained", "positional"),
-                                alias("positional", "impl"),
-                            ]);
-                            "impl"
-                        }
-                        "mixed" if arg.named_child_count() == 1 => "slot",
-                        _ => name,
-                    };
-                    edges
-                        .definitions
-                        .push(anchor(format!("{key}#input"), value, source));
-                }
-                _ => {}
+        let title = format!("Wired arguments for {name}.{param}");
+        let target = match targets.as_slice() {
+            [] => {
+                host::notify(
+                    NotificationLevel::Info,
+                    &title,
+                    "No matching Kotlin call sites",
+                );
+                return Ok(None);
             }
-        }
-        edges
+            [one] => one,
+            _ => {
+                let root = project.root()?;
+                let items = targets
+                    .iter()
+                    .enumerate()
+                    .map(|(i, t)| t.pick_item(i, &root))
+                    .collect::<Vec<_>>();
+                let Some(key) = host::pick_at(&title, &path, line, &items)? else {
+                    return Ok(None);
+                };
+                let index = key.parse::<usize>().map_err(|_| Error::Stale)?;
+                targets.get(index).ok_or(Error::Stale)?
+            }
+        };
+        host::open_location(&target.path, target.pos.line, target.pos.character)?;
+        Ok(None)
     }
 }
-
-register_plugin!(Wiring, indexing);
+register_plugin!(Wiring, language_features);
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn index(text: &str) -> Edges {
-        Wiring::default().index(&Document {
-            text: text.into(),
-            path: "fixture.kt".into(),
-            symbols: vec![],
-        })
-    }
-
-    #[test]
-    fn fixtures_publish_expected_keys_and_ranges() {
-        let factory = index(include_str!(
-            "../fixtures/spike/factory/src/main/kotlin/Factory.kt"
-        ));
-        assert_eq!(factory.markers.len(), 5);
-        let app = index(include_str!(
-            "../fixtures/spike/app/src/main/kotlin/Application.kt"
-        ));
-        let keys: Vec<_> = app.definitions.iter().map(|a| a.key.as_str()).collect();
-        assert_eq!(
-            keys,
-            [
-                "direct#input",
-                "modular#input",
-                "impl#input",
-                "mixed#input",
-                "slot#input"
-            ]
-        );
-        assert_eq!(app.aliases.len(), 2);
-        assert_eq!(app.definitions[0].range.start.character, 18);
-        let local = index(include_str!(
-            "../fixtures/spike/factory/src/main/kotlin/Wiring.kt"
-        ));
-        assert_eq!(local.definitions.len(), 3);
-    }
-
-    #[test]
-    fn unicode_and_multiline_calls_use_editor_coordinates() {
-        let result = index("package lety.wiring.spike\nval only = direct(\n /*😀*/ \"ok\"\n)");
-        let range = &result.definitions[0].range;
-        assert_eq!(
-            (range.start.line, range.start.character, range.end.character),
-            (2, 8, 12)
-        );
-    }
-}
+mod tests;

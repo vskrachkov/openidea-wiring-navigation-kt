@@ -2,11 +2,17 @@ id = "lety.wiring-navigation"
 name = "Kotlin Wiring Navigation"
 description = "Navigate from a Kotlin factory parameter to its wired argument."
 version = "0.1.0"
-engines.openidea = "^1.2"
+engines.openidea = "^1.22"
 wasm = "dist/plugin.wasm"
 
 [capabilities]
 required = ["project.read"]
 
-[[contributes.documentIndexers]]
-extensions = ["kt"]
+[[contributes.commands]]
+id = "navigate"
+title = "Navigate to wired argument"
+hidden = true
+
+[[contributes.providers]]
+kinds = ["gutter-actions"]
+languages = ["kotlin"]

@@ -335,6 +335,7 @@ name = "wiring-navigation"
 version = "0.1.0"
 dependencies = [
  "openidea-plugin",
+ "serde_json",
  "tree-sitter",
  "tree-sitter-kotlin-ng",
 ]
