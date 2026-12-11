@@ -749,6 +749,16 @@ fn recursive_dive(files: &[(&str, &str)]) -> Option<(String, u32, u32)> {
 }
 
 fn dive_with(files: &[(&str, &str)], anchor: usize, recursive: bool) -> Option<(String, u32, u32)> {
+    dive_counting(files, anchor, recursive).0
+}
+
+fn dive_counting(
+    files: &[(&str, &str)],
+    anchor: usize,
+    recursive: bool,
+) -> (Option<(String, u32, u32)>, usize) {
+    let searches = std::rc::Rc::new(std::cell::Cell::new(0));
+    let counter = searches.clone();
     let mock = MockHost::install();
     if recursive {
         mock.set_setting("recursiveDeepDive", "true");
@@ -769,6 +779,7 @@ fn dive_with(files: &[(&str, &str)], anchor: usize, recursive: bool) -> Option<(
     }
     let (decl_path, decl) = files[0].clone();
     mock.on_search(move |query, _| {
+        counter.set(counter.get() + 1);
         Ok(TextSearch {
             matches: files
                 .iter()
@@ -797,7 +808,7 @@ fn dive_with(files: &[(&str, &str)], anchor: usize, recursive: bool) -> Option<(
     plugin
         .run_command("navigate", &mock.invocation(), action.argument.as_deref())
         .unwrap();
-    mock.opened_locations().pop()
+    (mock.opened_locations().pop(), searches.get())
 }
 
 fn at(file: &str, line: u32, character: u32) -> Option<(String, u32, u32)> {
@@ -1601,4 +1612,31 @@ fn recursive_deep_dive_keeps_a_function_value_handed_over_in_tests_and_productio
         ]),
         at("Inner.kt", 0, 31)
     );
+}
+
+#[test]
+fn recursive_deep_dive_looks_up_each_passed_through_parameter_once() {
+    let mut app = String::new();
+    for level in 1..=5 {
+        let callee = if level == 1 {
+            "factory".to_string()
+        } else {
+            format!("w{}", level - 1)
+        };
+        app += &format!(
+            "fun w{level}(x: Int) {{\n{}}}\n",
+            format!("    {callee}(x)\n").repeat(4)
+        );
+    }
+    app += "fun wire() {\n    w5(1)\n}\n";
+    let (opened, searches) = dive_counting(
+        &[
+            ("Factory.kt", "fun factory(x: Int) = x\n"),
+            ("App.kt", &app),
+        ],
+        0,
+        true,
+    );
+    assert_eq!(opened, at("App.kt", 31, 7));
+    assert!(searches <= 10, "{searches} searches");
 }

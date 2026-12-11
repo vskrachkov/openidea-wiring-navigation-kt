@@ -3,7 +3,7 @@ use openidea_plugin::{
     Error, Invocation, NotificationLevel, PickItem, Plugin, Position, Project, TextQuery, host,
     register_plugin,
 };
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use tree_sitter::Parser;
 
 mod kotlin;
@@ -52,6 +52,16 @@ impl LanguageFeatures for Wiring {
 }
 
 type Place = (String, u32, u32);
+
+type Parameter = (String, kotlin::Outer);
+
+/// What one click has already worked out: the wirings of a parameter within a budget, and the
+/// expansion of a parameter at a hop count along a route.
+#[derive(Default)]
+struct Memo {
+    wirings: BTreeMap<(Parameter, usize), Vec<(bool, Target)>>,
+    expansions: BTreeMap<(Parameter, usize, BTreeSet<Parameter>), Option<Vec<(bool, Target)>>>,
+}
 
 const MAX_HOPS: usize = 5;
 
@@ -266,7 +276,8 @@ impl Wiring {
         project: &Project,
         (test, target): (bool, Target),
         hops: usize,
-        visited: &BTreeSet<(String, kotlin::Outer)>,
+        visited: &BTreeSet<Parameter>,
+        memo: &mut Memo,
     ) -> Vec<(bool, Target)> {
         let Some(outer) = target
             .pass
@@ -277,29 +288,45 @@ impl Wiring {
         else {
             return vec![(test, target)];
         };
-        let wired = self
-            .wirings(
-                project,
-                &outer.0,
-                Position::new(outer.1.line, outer.1.character),
-                &outer.1.function,
-                &outer.1.parameter,
-                hops - target.hops - 1,
-            )
-            .map(|(wired, _)| wired)
-            .unwrap_or_default();
-        if wired.is_empty() {
-            return vec![(test, target)];
-        }
-        let mut visited = visited.clone();
-        visited.insert(outer);
-        wired
-            .into_iter()
-            .flat_map(|(test, mut outer)| {
-                outer.hops += target.hops + 1;
-                self.expand(project, (test, outer), hops, &visited)
-            })
-            .collect()
+        let key = (outer.clone(), target.hops, visited.clone());
+        let expanded = match memo.expansions.get(&key) {
+            Some(expanded) => expanded.clone(),
+            None => {
+                let budget = hops - target.hops - 1;
+                let wired = match memo.wirings.get(&(outer.clone(), budget)) {
+                    Some(wired) => wired.clone(),
+                    None => {
+                        let wired = self
+                            .wirings(
+                                project,
+                                &outer.0,
+                                Position::new(outer.1.line, outer.1.character),
+                                &outer.1.function,
+                                &outer.1.parameter,
+                                budget,
+                            )
+                            .map(|(wired, _)| wired)
+                            .unwrap_or_default();
+                        memo.wirings.insert((outer.clone(), budget), wired.clone());
+                        wired
+                    }
+                };
+                let expanded = (!wired.is_empty()).then(|| {
+                    let mut visited = visited.clone();
+                    visited.insert(outer);
+                    wired
+                        .into_iter()
+                        .flat_map(|(test, mut outer)| {
+                            outer.hops += target.hops + 1;
+                            self.expand(project, (test, outer), hops, &visited, memo)
+                        })
+                        .collect::<Vec<_>>()
+                });
+                memo.expansions.insert(key, expanded.clone());
+                expanded
+            }
+        };
+        expanded.unwrap_or_else(|| vec![(test, target)])
     }
 
     /// The function every target leads to, when they all lead to the same one.
@@ -543,9 +570,10 @@ impl Plugin for Wiring {
             hops,
         )?;
         let mut seen = BTreeSet::new();
+        let mut memo = Memo::default();
         let mut targets = targets
             .into_iter()
-            .flat_map(|target| self.expand(&project, target, hops, &BTreeSet::new()))
+            .flat_map(|target| self.expand(&project, target, hops, &BTreeSet::new(), &mut memo))
             .filter(|(_, t)| seen.insert((t.path.clone(), t.pos.line, t.pos.character)))
             .collect::<Vec<_>>();
         sort(&mut targets);

@@ -152,6 +152,7 @@ fn has_receiver(param: Node) -> bool {
     })
 }
 
+#[derive(Clone)]
 pub(super) struct Target {
     pub(super) dive: Option<Callee>,
     pub(super) pass: Option<Outer>,
@@ -167,6 +168,7 @@ pub(super) struct Target {
 
 /// A call that also fits other overloads by arity and names: for each argument, its range and the
 /// parameter type it binds to in the chosen overload and in each rival.
+#[derive(Clone)]
 pub(super) struct Rivals {
     pub(super) args: Vec<(Position, Position)>,
     pub(super) chosen: Vec<String>,
