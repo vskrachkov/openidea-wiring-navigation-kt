@@ -93,7 +93,9 @@ The v0.1.59 plugin host loaded the compiled tree-sitter component and returned t
   to cover those and inherited members.
 
 ### Phase 6 — Function values (≈ `5e54d5a`, `4b9a525`)
-- `p: (A) -> B = ::fn` → `fn`'s parameters navigate to `p(...)` / `p.invoke(...)` arguments.
+- Done. When a top-level function's parameter `p: (A) -> B = ::fn` defaults to a reference to
+  `fn`, `fn`'s parameters also list the positional arguments of `p(...)` and `p.invoke(...)` calls
+  in that function's body. Calls where a local declaration hides `p` are skipped.
 
 ### Phase 7 — Recursive deep-dive (≈ `e5fa299` … `b731601`, `5248f93`, `7c962a9`)
 - Follow factory chains, pass-through parameters and function values with a depth bound and cycle detection;

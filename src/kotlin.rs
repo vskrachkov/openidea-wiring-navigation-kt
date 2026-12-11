@@ -58,6 +58,7 @@ pub(super) struct Parameter<'a> {
     pub(super) vararg: bool,
 }
 pub(super) struct Factory<'a> {
+    node: Node<'a>,
     pub(super) name: &'a str,
     path: &'a str,
     src: &'a str,
@@ -121,6 +122,7 @@ pub(super) fn factories<'a>(root: Node<'a>, src: &'a str, path: &'a str) -> Vec<
             });
         }
         out.push(Factory {
+            node: fun,
             name: unquoted(name, src),
             path,
             src,
@@ -270,6 +272,68 @@ fn bind<'a>(call: Node<'a>, src: &str, fun: &Factory) -> Option<Vec<(usize, Node
     Some(order.into_iter().map(|i| (i, values[i].unwrap())).collect())
 }
 
+fn invocations<'t>(function: Node<'t>, name: &str, src: &str) -> Vec<Node<'t>> {
+    let mut out = Vec::new();
+    let Some(body) = child(function, "function_body") else {
+        return out;
+    };
+    let mut cursor = body.walk();
+    loop {
+        let node = cursor.node();
+        if node.kind() == "call_expression"
+            && !takes_trailing_lambda(node)
+            && let Some(callee) = head(node).named_child(0)
+            && let Some(ident) = match callee.kind() {
+                "identifier" => Some(callee),
+                "navigation_expression"
+                    if callee.named_child_count() == 2
+                        && callee
+                            .named_child(1)
+                            .is_some_and(|n| text(n, src) == "invoke") =>
+                {
+                    callee.named_child(0).filter(|n| n.kind() == "identifier")
+                }
+                _ => None,
+            }
+            && unquoted(ident, src) == name
+            && !std::iter::successors(ident.parent(), |n| n.parent())
+                .take_while(|n| n.id() != function.id())
+                .any(|scope| {
+                    bindings(scope)
+                        .iter()
+                        .any(|(id, _)| unquoted(*id, src) == name)
+                })
+        {
+            out.push(node);
+        }
+        if cursor.goto_first_child() {
+            continue;
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return out;
+            }
+        }
+    }
+}
+
+fn positional(call: Node) -> Vec<Node> {
+    let mut values = child(head(call), "value_arguments")
+        .map(|args| {
+            args.named_children(&mut args.walk())
+                .filter(|n| n.kind() == "value_argument")
+                .filter_map(|arg| {
+                    arg.named_children(&mut arg.walk())
+                        .filter(|n| !n.is_extra())
+                        .last()
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    values.extend(child(call, "annotated_lambda"));
+    values
+}
+
 fn head(call: Node) -> Node {
     match call.named_child(0) {
         Some(inner)
@@ -311,6 +375,34 @@ pub(super) fn collect(
     }
     if visible {
         names.insert(fun.name);
+    }
+    for host in factories(root, src, path) {
+        for param in &host.params {
+            let Some(ident) = param
+                .default
+                .filter(|d| d.kind() == "callable_reference" && d.named_child_count() == 1)
+                .and_then(|d| d.named_child(0))
+                .filter(|n| n.kind() == "identifier")
+            else {
+                continue;
+            };
+            if !names.contains(unquoted(ident, src)) || shadowed(ident, src) {
+                continue;
+            }
+            for call in invocations(host.node, param.name, src) {
+                if let Some(&value) = positional(call).get(slot) {
+                    out.push(Target {
+                        dive: callee_of(value, src, fun.params[slot].receiver),
+                        rivals: None,
+                        path: path.into(),
+                        call: path.into(),
+                        pos: start(value, src),
+                        label: concise(text(value, src)),
+                        container: container(value, src, path),
+                    });
+                }
+            }
+        }
     }
     // Walk iteratively so nested expressions do not consume the Wasm stack.
     let mut cursor = root.walk();

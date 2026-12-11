@@ -280,6 +280,42 @@ fn parameters_around_a_vararg_are_anchors_and_wired() {
     assert_eq!(wired(decl, "tail", &calls), ["3", "4", "3"]);
 }
 
+const HANDLE: &str = "fun handle(value: String): String = value\n";
+
+#[test]
+fn invocation_of_a_parameter_defaulting_to_a_reference_is_wired() {
+    let step = "fun Step(input: String, handler: (String) -> String = ::handle) = handler(input)";
+    assert_eq!(wired(HANDLE, "value", &[step]), ["input"]);
+}
+
+#[test]
+fn explicit_invoke_of_a_parameter_defaulting_to_a_reference_is_wired() {
+    let step =
+        "fun Step(input: String, handler: (String) -> String = ::handle) = handler.invoke(input)";
+    assert_eq!(wired(HANDLE, "value", &[step]), ["input"]);
+}
+
+#[test]
+fn invocation_of_a_shadowing_local_is_not_wired() {
+    let step = "fun Step(input: String, handler: (String) -> String = ::handle) = run {\n    val handler = { s: String -> s }\n    handler(input)\n}";
+    assert!(wired(HANDLE, "value", &[step]).is_empty());
+}
+
+#[test]
+fn invocation_of_a_parameter_defaulting_to_another_reference_is_not_wired() {
+    let step = "fun Step(input: String, handler: (String) -> String = ::other) = handler(input)";
+    assert!(wired(HANDLE, "value", &[step]).is_empty());
+}
+
+#[test]
+fn invocation_of_a_parameter_defaulting_to_an_unimported_reference_is_not_wired() {
+    let handle = "package impl\n\nfun handle(value: String): String = value\n";
+    let step = "package app\n\nfun Step(input: String, handler: (String) -> String = ::handle) = handler(input)";
+    assert!(wired(handle, "value", &[step]).is_empty());
+    let imported = "package app\n\nimport impl.handle\n\nfun Step(input: String, handler: (String) -> String = ::handle) = handler(input)";
+    assert_eq!(wired(handle, "value", &[imported]), ["input"]);
+}
+
 #[test]
 fn positional_argument_is_wired() {
     let src = "fun Factory(input: String, output: String) = Unit\n\nfun wire() {\n    Factory(\"target\", output = \"other\")\n}";
@@ -1134,4 +1170,13 @@ fn val_with_a_custom_getter_is_not_followed() {
     assert!(!opens_gather(&format!(
         "{GATHER}class W {{\n    val input = gather()\n        get() = {{ s: String -> field(s) + s }}\n    fun wire() = Factory(input = input)\n}}\n"
     )));
+}
+
+#[test]
+fn gutter_action_opens_the_invocation_argument_of_a_function_value() {
+    let step = "fun Step(input: String, handler: (String) -> String = ::handle) = handler(input)\n";
+    assert_eq!(
+        dive(&[("Handle.kt", HANDLE), ("Step.kt", step)]),
+        at("Step.kt", 0, 74)
+    );
 }
