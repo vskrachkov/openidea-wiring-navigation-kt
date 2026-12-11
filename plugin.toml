@@ -7,6 +7,10 @@ wasm = "dist/plugin.wasm"
 
 [capabilities]
 required = ["project.read"]
+optional = ["lsp:kotlin-lsp"]
+
+[capabilities.reasons]
+"lsp:kotlin-lsp" = "Asks kotlin-lsp only for the type of an argument (intellij/expressionType) when a call fits several overloads of a factory. Without it, such calls are listed under every overload."
 
 [[contributes.commands]]
 id = "navigate"

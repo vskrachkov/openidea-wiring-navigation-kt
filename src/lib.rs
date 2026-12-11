@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use tree_sitter::Parser;
 
 mod kotlin;
-use kotlin::{Target, collect, factories};
+use kotlin::{Rivals, Target, collect, factories};
 
 struct Wiring {
     parser: Parser,
@@ -85,6 +85,117 @@ impl Target {
     }
 }
 
+const KOTLIN_SERVER: &str = "kotlin-lsp";
+
+impl Rivals {
+    /// Whether the call may belong to the chosen overload. It is ruled out only when the language
+    /// server's argument types match a rival exactly and not the chosen one; any failure keeps it.
+    fn fits(&self, project: &Project, path: &str) -> bool {
+        let mut chosen = true;
+        let mut others = vec![true; self.others.len()];
+        for (i, (from, to)) in self.args.iter().enumerate() {
+            if self
+                .others
+                .iter()
+                .all(|o| same_type(&o[i], &self.chosen[i]))
+            {
+                continue;
+            }
+            let Some(actual) = argument_type(project, path, *from, *to) else {
+                return true;
+            };
+            chosen &= same_type(&actual, &self.chosen[i]);
+            for (fits, other) in others.iter_mut().zip(&self.others) {
+                *fits &= same_type(&actual, &other[i]);
+            }
+        }
+        chosen || !others.contains(&true)
+    }
+}
+
+fn argument_type(project: &Project, path: &str, from: Position, to: Position) -> Option<String> {
+    let pos = |p: Position| serde_json::json!({"line": p.line, "character": p.character});
+    let params = serde_json::json!({
+        "textDocument": {"uri": file_uri(path)},
+        "position": pos(from),
+        "range": {"start": pos(from), "end": pos(to)},
+    });
+    let result = project.language_server_request(
+        KOTLIN_SERVER,
+        "intellij/expressionType",
+        Some(&params.to_string()),
+    );
+    let result = result.ok()?;
+    let types: Vec<serde_json::Value> = serde_json::from_str(&result).ok()?;
+    types
+        .iter()
+        .find(|t| t["range"]["start"] == pos(from) && t["range"]["end"] == pos(to))?["hint"]
+        .as_str()
+        .map(plain_hint)
+}
+
+fn file_uri(path: &str) -> String {
+    let mut uri = String::from("file://");
+    for b in path.bytes() {
+        if b.is_ascii_alphanumeric() || b"/-._~".contains(&b) {
+            uri.push(b as char);
+        } else {
+            uri.push_str(&format!("%{b:02X}"));
+        }
+    }
+    uri
+}
+
+/// Compares two Kotlin types as written, ignoring whitespace, package qualifiers and the parameter
+/// names of function types.
+fn same_type(a: &str, b: &str) -> bool {
+    normalize(a) == normalize(b)
+}
+
+/// The text of a language-server type hint: its HTML markup removed and entities decoded.
+fn plain_hint(hint: &str) -> String {
+    let mut plain = String::new();
+    let mut in_tag = false;
+    for ch in hint.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' if in_tag => in_tag = false,
+            _ if !in_tag => plain.push(ch),
+            _ => {}
+        }
+    }
+    plain
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&amp;", "&")
+}
+
+fn normalize(ty: &str) -> String {
+    let chars: Vec<char> = ty.chars().filter(|c| !c.is_whitespace()).collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i].is_alphabetic() || chars[i] == '_' {
+            let start = i;
+            while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
+                i += 1;
+            }
+            let word: String = chars[start..i].iter().collect();
+            match chars.get(i) {
+                Some('.') if word.starts_with(|c: char| c.is_lowercase()) => i += 1,
+                Some(':') => i += 1,
+                _ => out.push_str(&word),
+            }
+        } else {
+            out.push(chars[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
 impl Plugin for Wiring {
     fn run_command(
         &mut self,
@@ -103,17 +214,22 @@ impl Plugin for Wiring {
             .ok_or_else(|| Error::NotFound("Project".into()))?;
         let src = project.read_file(&path)?;
         let tree = self.parser.parse(&src, None).ok_or(Error::Cancelled)?;
-        let (fun, slot) = factories(tree.root_node(), &src)
+        let mut overloads = factories(tree.root_node(), &src)
             .into_iter()
             .filter(|f| f.name == name)
-            .find_map(|f| {
+            .collect::<Vec<_>>();
+        let (index, slot) = overloads
+            .iter()
+            .enumerate()
+            .find_map(|(i, f)| {
                 let slot = f
                     .params
                     .iter()
                     .position(|p| p.name == param && p.position == Position::new(line, col))?;
-                Some((f, slot))
+                Some((i, slot))
             })
             .ok_or(Error::Stale)?;
+        let fun = overloads.remove(index);
         let paths = if fun.private {
             BTreeSet::from([path.clone()])
         } else {
@@ -129,9 +245,11 @@ impl Plugin for Wiring {
                 &candidate,
                 &fun,
                 slot,
+                &overloads,
                 &mut targets,
             );
         }
+        targets.retain(|t| t.rivals.as_ref().is_none_or(|r| r.fits(&project, &t.path)));
         let title = format!("Wired arguments for {name}.{param}");
         let target = match targets.as_slice() {
             [] => {

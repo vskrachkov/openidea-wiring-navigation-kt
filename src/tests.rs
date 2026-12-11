@@ -109,7 +109,7 @@ fn imports_nested_calls_arity_and_utf16_positions() {
     let src = "package consumer\nimport service.make as wire\nfun configure() {\n  use(wire(1, /*😀*/ \"ok\"))\n  service.make(second = \"qualified\")\n  make(1, \"unimported\")\n  obj.wire(1, \"method\")\n  wire(1)\n  wire(1, \"two\", 3)\n}";
     let tree = plugin.parser.parse(src, None).unwrap();
     let mut targets = vec![];
-    collect(tree.root_node(), src, "Call.kt", &fun, 1, &mut targets);
+    collect(tree.root_node(), src, "Call.kt", &fun, 1, &[], &mut targets);
     assert_eq!(
         targets
             .iter()
@@ -168,7 +168,15 @@ fn wired(decl: &str, param: &str, call_sites: &[&str]) -> Vec<String> {
     let mut targets = vec![];
     for src in call_sites {
         let tree = plugin.parser.parse(src, None).unwrap();
-        collect(tree.root_node(), src, "Call.kt", &fun, slot, &mut targets);
+        collect(
+            tree.root_node(),
+            src,
+            "Call.kt",
+            &fun,
+            slot,
+            &[],
+            &mut targets,
+        );
     }
     targets.into_iter().map(|t| t.label).collect()
 }
@@ -231,4 +239,97 @@ fn same_name_from_another_package_is_not_wired() {
 fn type_imported_under_the_factory_name_does_not_hide_calls() {
     let src = "package steps\n\nimport domain.StoreStep\n\nfun StoreStep(db: Database) = StoreStep(\n    store = Insert(db)\n)\n\nfun StoreStep(store: suspend (Envelope) -> Long?): StoreStep = { store(it) }\n";
     assert_eq!(wired(src, "store", &[src]), ["Insert(db)"]);
+}
+
+const STEPS: &str = "package steps\n\nfun Step(db: Database) = Step(\n    store = Insert(db)\n)\n\nfun Step(store: suspend (Envelope) -> Long?): Step = { store(it) }\n";
+const STEPS_PATH: &str = "/project/steps/Steps.kt";
+const APP_PATH: &str = "/project/app/App.kt";
+const APP_CALL: &str = "package app\n\nimport steps.Step\n\nval step = Step(database)\n";
+const DATABASE_TYPE: &str = r#"[{"range":{"start":{"line":4,"character":16},"end":{"line":4,"character":24}},"hint":"<b>Database</b>"},{"range":{"start":{"line":4,"character":11},"end":{"line":4,"character":25}},"hint":"<b>Step</b>"}]"#;
+
+fn overload_project(mock: &MockHost) {
+    mock.add_file(STEPS_PATH, STEPS);
+    mock.add_file(APP_PATH, APP_CALL);
+    mock.on_search(|query, _| {
+        let matches = [(STEPS_PATH, STEPS), (APP_PATH, APP_CALL)]
+            .into_iter()
+            .filter(|(_, src)| src.contains(&query.pattern))
+            .map(|(path, _)| TextMatch {
+                location: Location {
+                    path: path.into(),
+                    range: Range::new(Position::new(0, 0), Position::new(0, 0)),
+                },
+                line: String::new(),
+            })
+            .collect();
+        Ok(TextSearch {
+            matches,
+            limit_hit: false,
+        })
+    });
+}
+
+fn navigate_from(mock: &MockHost, param: &str) {
+    let mut plugin = Wiring::default();
+    let doc = Document {
+        path: STEPS_PATH.into(),
+        language: "kotlin".into(),
+        version: 1,
+        text: STEPS.into(),
+    };
+    let action = plugin
+        .gutter_actions(&doc)
+        .into_iter()
+        .find(|a| a.tooltip.ends_with(&format!("Step.{param}")))
+        .unwrap();
+    plugin
+        .run_command(
+            &action.command,
+            &mock.invocation(),
+            action.argument.as_deref(),
+        )
+        .unwrap();
+}
+
+#[test]
+fn argument_type_from_the_language_server_picks_the_overload() {
+    let mock = MockHost::install().with_capabilities(&["project.read", "lsp:kotlin-lsp"]);
+    overload_project(&mock);
+    mock.set_language_server_response("kotlin-lsp", "intellij/expressionType", DATABASE_TYPE);
+    navigate_from(&mock, "db");
+    assert_eq!(mock.opened_locations(), [(APP_PATH.into(), 4, 16)]);
+    navigate_from(&mock, "store");
+    assert_eq!(mock.opened_locations()[1], (STEPS_PATH.into(), 3, 12));
+    let request = &mock.language_server_requests()[0];
+    assert_eq!(request.method, "intellij/expressionType");
+    assert!(
+        request
+            .params
+            .as_deref()
+            .unwrap()
+            .contains("file:///project/app/App.kt")
+    );
+}
+
+#[test]
+fn overloads_stay_listed_without_the_language_server() {
+    let mock = MockHost::install().with_capabilities(&["project.read"]);
+    overload_project(&mock);
+    mock.set_language_server_response("kotlin-lsp", "intellij/expressionType", DATABASE_TYPE);
+    mock.answer_next_prompt(Some(&["0"]));
+    navigate_from(&mock, "store");
+    assert_eq!(mock.opened_locations(), [(APP_PATH.into(), 4, 16)]);
+}
+
+#[test]
+fn types_compare_without_qualifiers_markup_or_parameter_names() {
+    assert!(same_type(
+        &plain_hint("<b>suspend (reactionId: co.lety.ReactionId) -&gt; Unit</b>"),
+        "suspend (ReactionId) -> Unit"
+    ));
+    assert!(same_type(
+        &plain_hint("List&lt;kotlin.String&gt;"),
+        "List<String>"
+    ));
+    assert!(!same_type("Database", "Database?"));
 }

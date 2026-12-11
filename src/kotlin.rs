@@ -22,6 +22,16 @@ fn start(node: Node, src: &str) -> Position {
     )
 }
 
+fn end(node: Node, src: &str) -> Position {
+    let point = node.end_position();
+    Position::new(
+        point.row as u32,
+        src[node.end_byte() - point.column..node.end_byte()]
+            .encode_utf16()
+            .count() as u32,
+    )
+}
+
 fn package<'a>(root: Node, src: &'a str) -> &'a str {
     child(root, "package_header")
         .and_then(|n| child(n, "qualified_identifier"))
@@ -33,6 +43,7 @@ pub(super) struct Parameter<'a> {
     pub(super) name: &'a str,
     pub(super) position: Position,
     optional: bool,
+    type_text: &'a str,
 }
 pub(super) struct Factory<'a> {
     pub(super) name: &'a str,
@@ -79,6 +90,11 @@ pub(super) fn factories<'a>(root: Node, src: &'a str) -> Vec<Factory<'a>> {
             params.push(Parameter {
                 name: text(id, src),
                 position: start(id, src),
+                type_text: param
+                    .named_child(param.named_child_count().saturating_sub(1))
+                    .filter(|n| n.id() != id.id())
+                    .map(|n| text(n, src))
+                    .unwrap_or(""),
                 optional: next.is_some_and(|n| n.kind() == "="),
             });
         }
@@ -98,10 +114,20 @@ pub(super) struct Target {
     pub(super) path: String,
     pub(super) pos: Position,
     pub(super) label: String,
+    pub(super) rivals: Option<Rivals>,
 }
 
-fn bind<'a>(call: Node<'a>, src: &str, fun: &Factory, slot: usize) -> Option<Node<'a>> {
+/// A call that also fits other overloads by arity and names: for each argument, its range and the
+/// parameter type it binds to in the chosen overload and in each rival.
+pub(super) struct Rivals {
+    pub(super) args: Vec<(Position, Position)>,
+    pub(super) chosen: Vec<String>,
+    pub(super) others: Vec<Vec<String>>,
+}
+
+fn bind<'a>(call: Node<'a>, src: &str, fun: &Factory) -> Option<Vec<(usize, Node<'a>)>> {
     let mut values = vec![None; fun.params.len()];
+    let mut order = Vec::new();
     if let Some(args) = child(call, "value_arguments") {
         for (i, arg) in args
             .named_children(&mut args.walk())
@@ -121,12 +147,15 @@ fn bind<'a>(call: Node<'a>, src: &str, fun: &Factory, slot: usize) -> Option<Nod
             if values.get_mut(index)?.replace(value).is_some() {
                 return None;
             }
+            order.push(index);
         }
     }
-    if let Some(lambda) = child(call, "annotated_lambda")
-        && values.last_mut()?.replace(lambda).is_some()
-    {
-        return None;
+    if let Some(lambda) = child(call, "annotated_lambda") {
+        let last = fun.params.len().checked_sub(1)?;
+        if values[last].replace(lambda).is_some() {
+            return None;
+        }
+        order.push(last);
     }
     if fun
         .params
@@ -136,7 +165,7 @@ fn bind<'a>(call: Node<'a>, src: &str, fun: &Factory, slot: usize) -> Option<Nod
     {
         return None;
     }
-    values[slot]
+    Some(order.into_iter().map(|i| (i, values[i].unwrap())).collect())
 }
 
 pub(super) fn collect(
@@ -145,6 +174,7 @@ pub(super) fn collect(
     path: &str,
     fun: &Factory,
     slot: usize,
+    overloads: &[Factory],
     out: &mut Vec<Target>,
 ) {
     let full = if fun.package.is_empty() {
@@ -184,9 +214,34 @@ pub(super) fn collect(
             && let Some(callee) = node.named_child(0)
             && (callee.kind() == "identifier" && names.contains(text(callee, src))
                 || callee.kind() == "navigation_expression" && text(callee, src) == full)
-            && let Some(value) = bind(node, src, fun, slot)
+            && let Some(bound) = bind(node, src, fun)
+            && let Some(&(_, value)) = bound.iter().find(|(i, _)| *i == slot)
         {
+            let types = |f: &Factory, b: &[(usize, Node)]| {
+                b.iter()
+                    .map(|(i, _)| f.params[*i].type_text.to_owned())
+                    .collect::<Vec<_>>()
+            };
+            let others = overloads
+                .iter()
+                .filter_map(|o| {
+                    let b = bind(node, src, o)?;
+                    (b.iter()
+                        .map(|(_, n)| n.id())
+                        .eq(bound.iter().map(|(_, n)| n.id())))
+                    .then(|| types(o, &b))
+                })
+                .collect::<Vec<_>>();
+            let rivals = (!others.is_empty()).then(|| Rivals {
+                args: bound
+                    .iter()
+                    .map(|(_, n)| (start(*n, src), end(*n, src)))
+                    .collect(),
+                chosen: types(fun, &bound),
+                others,
+            });
             out.push(Target {
+                rivals,
                 path: path.into(),
                 pos: start(value, src),
                 label: text(value, src)
