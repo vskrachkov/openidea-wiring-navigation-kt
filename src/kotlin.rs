@@ -423,13 +423,10 @@ fn named(plain: bool, ident: Node, src: &str) -> Option<Callee> {
     let name = text(ident, src);
     let mut root = ident;
     while let Some(parent) = root.parent() {
-        if matches!(parent.kind(), "class_body" | "block" | "lambda_literal")
-            && parent.named_children(&mut parent.walk()).any(|n| {
-                n.kind() == "function_declaration"
-                    && n.child_by_field_name("name")
-                        .is_some_and(|n| text(n, src) == name)
-            })
-        {
+        let top = parent.kind() == "source_file";
+        if bindings(parent).iter().any(|(id, binding)| {
+            text(*id, src) == name && !(top && matches!(binding, Binding::Function))
+        }) {
             return None;
         }
         root = parent;

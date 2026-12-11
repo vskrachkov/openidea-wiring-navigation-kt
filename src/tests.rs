@@ -619,6 +619,10 @@ fn default_value_is_listed_once_alongside_explicit_wirings() {
 }
 
 fn dive(files: &[(&str, &str)]) -> Option<(String, u32, u32)> {
+    dive_from(files, 0)
+}
+
+fn dive_from(files: &[(&str, &str)], anchor: usize) -> Option<(String, u32, u32)> {
     let mock = MockHost::install();
     let files = files
         .iter()
@@ -652,7 +656,7 @@ fn dive(files: &[(&str, &str)]) -> Option<(String, u32, u32)> {
             version: 1,
             text: decl,
         })
-        .remove(0);
+        .remove(anchor);
     mock.answer_next_prompt(Some(&["0"]));
     plugin
         .run_command("navigate", &mock.invocation(), action.argument.as_deref())
@@ -831,4 +835,56 @@ fn destructuring_declaration_shadows_a_val_of_the_same_name() {
     assert!(!opens_gather(&format!(
         "{GATHER}val input = gather()\nfun wire(p: Pair<(String) -> String, Int>) {{\n    val (input, _) = p\n    Factory(input = input)\n}}"
     )));
+}
+
+#[test]
+fn parameter_shadows_a_called_function() {
+    assert!(!opens_gather(&format!(
+        "{GATHER}fun wire(gather: () -> ((String) -> String)) {{\n    Factory(input = gather())\n}}"
+    )));
+}
+
+#[test]
+fn local_val_shadows_a_called_function() {
+    assert!(!opens_gather(&format!(
+        "{GATHER}fun wire() {{\n    val gather = {{ {{ s: String -> s }} }}\n    Factory(input = gather())\n}}"
+    )));
+}
+
+#[test]
+fn constructor_property_shadows_a_called_function() {
+    assert!(!opens_gather(&format!(
+        "{GATHER}class W(val gather: () -> ((String) -> String)) {{\n    fun wire() = Factory(input = gather())\n}}"
+    )));
+}
+
+#[test]
+fn companion_member_shadows_a_called_function() {
+    assert!(!opens_gather(&format!(
+        "{GATHER}class W {{\n    companion object {{\n        fun gather(): (String) -> String = {{ it }}\n    }}\n    fun wire() = Factory(input = gather())\n}}"
+    )));
+}
+
+#[test]
+fn enum_member_shadows_a_called_function() {
+    assert!(!opens_gather(&format!(
+        "{GATHER}enum class E {{\n    A;\n    fun gather(): (String) -> String = {{ it }}\n    fun wire() = Factory(input = gather())\n}}"
+    )));
+}
+
+#[test]
+fn earlier_parameter_shadows_a_function_called_in_a_default() {
+    let factory = "fun Factory(gather: () -> ((String) -> String), input: (String) -> String = gather()) = Unit\n";
+    let app = "fun wire() {\n    Factory({ { it } })\n}";
+    assert_eq!(
+        dive_from(
+            &[
+                ("Factory.kt", factory),
+                ("Impl.kt", GATHER),
+                ("App.kt", app)
+            ],
+            1
+        ),
+        at("Factory.kt", 0, 76)
+    );
 }
