@@ -383,6 +383,9 @@ const MAX_UNWRAP: usize = 8;
 /// The top-level function an argument resolves to when it is a call, a callable reference, a
 /// lambda whose body is a single call, or a `val` in the same file initialized with one of those.
 fn callee_of(value: Node, src: &str) -> Option<Callee> {
+    if implicit_receiver(value) {
+        return None;
+    }
     let mut node = value;
     for _ in 0..MAX_UNWRAP {
         node = match node.kind() {
@@ -410,6 +413,14 @@ fn callee_of(value: Node, src: &str) -> Option<Callee> {
         };
     }
     None
+}
+
+fn implicit_receiver(node: Node) -> bool {
+    std::iter::successors(node.parent(), |n| n.parent()).any(|n| {
+        n.kind() == "lambda_literal"
+            || n.kind() == "function_declaration"
+                && n.children(&mut n.walk()).any(|c| c.kind() == ".")
+    })
 }
 
 fn named(plain: bool, ident: Node, src: &str) -> Option<Callee> {
@@ -488,8 +499,6 @@ enum Binding<'t> {
     Function,
 }
 
-/// The names a node declares for the code inside it, with the property declaring each single
-/// named value, in source order.
 fn bindings(scope: Node) -> Vec<(Node, Binding)> {
     fn children(n: Node) -> Vec<Node> {
         n.named_children(&mut n.walk()).collect()
