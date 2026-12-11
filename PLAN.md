@@ -45,6 +45,8 @@ The acceptance check passes, so the gutter action becomes the navigation path. T
 
 **Overload gap found there.** `StoreNotificationStep(db: Database)` and `StoreNotificationStep(store: suspend …)` both take one argument, so each positional call such as `StoreNotificationStep(db)` is listed under both parameters. Arity and named arguments cannot tell these apart.
 
+**Overloads via kotlin-lsp.** kotlin-lsp 271.3588 answers the custom request `intellij/expressionType`, which OpenIDEA lets plugins send because its `intellij/` prefix is not an LSP namespace. For `database` in `StoreNotificationStep(database)` it returned `<b>Database</b>` 1 s after a cold start and in 52 ms once warm. When a call also fits another overload of the same name in the declaring file, the command asks for the type of each argument whose declared types differ. It drops the call only when those types match a rival overload exactly and not the chosen one. A denied `lsp:kotlin-lsp` (optional), a stopped server or a subtype keeps the call listed. `intellij/qualifiedName` returned null at the call and is not used.
+
 ## Building the spike
 
 The plugin pins the SDK to OpenIDEA v0.1.59. The Kotlin grammar is `tree-sitter-kotlin-ng` 1.1.0 with tree-sitter 0.25.10, the same pair used by this OpenIDEA release. Building the C grammar requires the WASI SDK. The project toolchain file supplies the Rust target. On the development machine:
