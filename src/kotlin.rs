@@ -114,13 +114,17 @@ pub(super) fn factories<'a>(root: Node, src: &'a str, path: &'a str) -> Vec<Fact
             name: text(name, src),
             path,
             package,
-            private: child(fun, "modifiers")
-                .and_then(|n| child(n, "visibility_modifier"))
-                .is_some_and(|n| text(n, src) == "private"),
+            private: is_private(fun, src),
             params,
         });
     }
     out
+}
+
+fn is_private(declaration: Node, src: &str) -> bool {
+    child(declaration, "modifiers")
+        .and_then(|n| child(n, "visibility_modifier"))
+        .is_some_and(|n| text(n, src) == "private")
 }
 
 fn has_receiver(param: Node) -> bool {
@@ -627,10 +631,15 @@ fn bindings(scope: Node) -> Vec<(Node, Binding)> {
 /// The name positions of the top-level declarations in a file, by package and name, telling
 /// functions from the rest; extensions are left out since a call without a receiver cannot reach
 /// them.
-pub(super) fn top_level_declarations<'a>(
-    root: Node,
-    src: &'a str,
-) -> Vec<(&'a str, &'a str, Position, bool)> {
+pub(super) struct Declaration<'a> {
+    pub(super) package: &'a str,
+    pub(super) name: &'a str,
+    pub(super) position: Position,
+    pub(super) function: bool,
+    pub(super) private: bool,
+}
+
+pub(super) fn top_level_declarations<'a>(root: Node, src: &'a str) -> Vec<Declaration<'a>> {
     let package = package(root, src);
     root.named_children(&mut root.walk())
         .filter(|n| !n.children(&mut n.walk()).any(|n| n.kind() == "."))
@@ -645,12 +654,13 @@ pub(super) fn top_level_declarations<'a>(
                 }
                 _ => None,
             }?;
-            Some((
+            Some(Declaration {
                 package,
-                text(name, src),
-                start(name, src),
-                n.kind() == "function_declaration",
-            ))
+                name: text(name, src),
+                position: start(name, src),
+                function: n.kind() == "function_declaration",
+                private: is_private(n, src),
+            })
         })
         .collect()
 }

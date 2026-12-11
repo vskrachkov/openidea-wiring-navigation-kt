@@ -1070,3 +1070,32 @@ fn call_inside_a_class_without_a_supertype_opens_the_called_function() {
         "{GATHER}class W {{\n    fun wire() = Factory(input = gather())\n}}\n"
     )));
 }
+
+#[test]
+fn private_function_in_another_file_is_not_opened() {
+    let hidden = "package app\nprivate fun gather(): (String) -> String = { it }\n";
+    let app =
+        "package app\nimport wire.Factory\nimport impl.*\nfun wire() = Factory(input = gather())\n";
+    assert_eq!(
+        dive(&[
+            ("Factory.kt", WIRE_FACTORY),
+            ("Impl.kt", IMPL_GATHER),
+            ("Hidden.kt", hidden),
+            ("App.kt", app)
+        ]),
+        at("Impl.kt", 1, 4)
+    );
+}
+
+#[test]
+fn private_function_in_the_same_file_is_opened() {
+    let app = "package app\nimport wire.Factory\nimport impl.*\nprivate fun gather(): (String) -> String = { it }\nfun wire() = Factory(input = gather())\n";
+    assert_eq!(
+        dive(&[
+            ("Factory.kt", WIRE_FACTORY),
+            ("Impl.kt", IMPL_GATHER),
+            ("App.kt", app)
+        ]),
+        at("App.kt", 3, 12)
+    );
+}
