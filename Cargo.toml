@@ -1,0 +1,17 @@
+[package]
+name = "wiring-navigation"
+edition = "2024"
+version = "0.1.0"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+openidea-plugin = { git = "https://github.com/l0ng-ai/openidea", tag = "v0.1.59" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+panic = "abort"
