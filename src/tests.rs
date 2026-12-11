@@ -76,11 +76,6 @@ fn gutter_click_collects_both_modules_and_both_argument_forms() {
                 mock.opened_locations().last(),
                 Some(&(path.into(), line, col))
             );
-            let pick = mock.pick_at_calls().pop().unwrap();
-            assert_eq!(
-                (pick.path.as_str(), pick.line, pick.keys.as_slice()),
-                (DECL, action.line, [i.to_string()].as_slice())
-            );
         }
     }
     mock.answer_next_prompt(None);

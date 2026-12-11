@@ -150,7 +150,9 @@ impl Plugin for Wiring {
                     .enumerate()
                     .map(|(i, t)| t.pick_item(i, &root))
                     .collect::<Vec<_>>();
-                let Some(key) = host::pick_at(&title, &path, line, &items)? else {
+                // pick_at answers None on every click in OpenIDEA 0.1.59: its popup reports
+                // the close before running the chosen item.
+                let Some(key) = host::pick(&title, &items)? else {
                     return Ok(None);
                 };
                 let index = key.parse::<usize>().map_err(|_| Error::Stale)?;
