@@ -210,6 +210,19 @@ fn named_argument_is_wired() {
 }
 
 #[test]
+fn trailing_lambda_after_parentheses_is_wired() {
+    let src = "fun Factory(name: String, input: (String) -> String) = Unit\n\nfun wire() {\n    Factory(\"n\") { it }\n}";
+    assert_eq!(wired(src, "input", &[src]), ["{ it }"]);
+    assert_eq!(wired(src, "name", &[src]), ["\"n\""]);
+}
+
+#[test]
+fn call_with_trailing_lambda_is_wired_once() {
+    let src = "fun Factory(name: String, input: (String) -> String = { it }) = Unit\n\nfun wire() {\n    Factory(\"n\") { it }\n}";
+    assert_eq!(wired(src, "name", &[src]), ["\"n\""]);
+}
+
+#[test]
 fn positional_argument_is_wired() {
     let src = "fun Factory(input: String, output: String) = Unit\n\nfun wire() {\n    Factory(\"target\", output = \"other\")\n}";
     assert_eq!(wired(src, "input", &[src]), ["\"target\""]);

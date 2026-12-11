@@ -193,7 +193,7 @@ fn container(node: Node, src: &str, path: &str) -> String {
 fn bind<'a>(call: Node<'a>, src: &str, fun: &Factory) -> Option<Vec<(usize, Node<'a>)>> {
     let mut values = vec![None; fun.params.len()];
     let mut order = Vec::new();
-    if let Some(args) = child(call, "value_arguments") {
+    if let Some(args) = child(head(call), "value_arguments") {
         for (i, arg) in args
             .named_children(&mut args.walk())
             .filter(|n| n.kind() == "value_argument")
@@ -233,6 +233,22 @@ fn bind<'a>(call: Node<'a>, src: &str, fun: &Factory) -> Option<Vec<(usize, Node
     Some(order.into_iter().map(|i| (i, values[i].unwrap())).collect())
 }
 
+fn head(call: Node) -> Node {
+    match call.named_child(0) {
+        Some(inner)
+            if inner.kind() == "call_expression" && child(call, "annotated_lambda").is_some() =>
+        {
+            inner
+        }
+        _ => call,
+    }
+}
+
+fn takes_trailing_lambda(call: Node) -> bool {
+    call.parent()
+        .is_some_and(|outer| outer.kind() == "call_expression" && head(outer).id() == call.id())
+}
+
 pub(super) fn collect(
     root: Node,
     src: &str,
@@ -264,7 +280,8 @@ pub(super) fn collect(
     loop {
         let node = cursor.node();
         if node.kind() == "call_expression"
-            && let Some(callee) = node.named_child(0)
+            && !takes_trailing_lambda(node)
+            && let Some(callee) = head(node).named_child(0)
             && (callee.kind() == "identifier" && names.contains(text(callee, src))
                 || callee.kind() == "navigation_expression" && text(callee, src) == full)
             && let Some(bound) = bind(node, src, fun)
