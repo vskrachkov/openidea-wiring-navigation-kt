@@ -245,6 +245,26 @@ fn local_declaration_named_like_the_factory_is_not_wired() {
 }
 
 #[test]
+fn backticked_and_split_names_are_wired() {
+    let decl = "fun Factory(x: Int) = x";
+    assert_eq!(wired(decl, "x", &["fun run() = `Factory`(42)"]), ["42"]);
+    assert_eq!(wired(decl, "x", &["fun run() = Factory(`x` = 42)"]), ["42"]);
+    assert_eq!(
+        wired(
+            "fun `Factory`(`x`: Int) = x",
+            "x",
+            &["fun run() = Factory(x = 42)"]
+        ),
+        ["42"]
+    );
+    let decl = "package a\n\nfun Factory(x: Int) = x";
+    assert_eq!(
+        wired(decl, "x", &["fun run() = a\n    .Factory(42)"]),
+        ["42"]
+    );
+}
+
+#[test]
 fn positional_argument_is_wired() {
     let src = "fun Factory(input: String, output: String) = Unit\n\nfun wire() {\n    Factory(\"target\", output = \"other\")\n}";
     assert_eq!(wired(src, "input", &[src]), ["\"target\""]);

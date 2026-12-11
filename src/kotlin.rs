@@ -8,6 +8,16 @@ fn child<'a>(parent: Node<'a>, kind: &str) -> Option<Node<'a>> {
         .find(|node| node.kind() == kind)
 }
 
+fn unquoted<'a>(node: Node, source: &'a str) -> &'a str {
+    text(node, source).trim_matches('`')
+}
+
+fn qualified(name: &str) -> String {
+    name.chars()
+        .filter(|c| !c.is_whitespace() && *c != '`')
+        .collect()
+}
+
 fn text<'a>(node: Node, source: &'a str) -> &'a str {
     &source[node.byte_range()]
 }
@@ -99,7 +109,7 @@ pub(super) fn factories<'a>(root: Node, src: &'a str, path: &'a str) -> Vec<Fact
                 }
             });
             params.push(Parameter {
-                name: text(id, src),
+                name: unquoted(id, src),
                 position: start(id, src),
                 type_text: param
                     .named_child(param.named_child_count().saturating_sub(1))
@@ -111,7 +121,7 @@ pub(super) fn factories<'a>(root: Node, src: &'a str, path: &'a str) -> Vec<Fact
             });
         }
         out.push(Factory {
-            name: text(name, src),
+            name: unquoted(name, src),
             path,
             package,
             private: is_private(fun, src),
@@ -225,7 +235,10 @@ fn bind<'a>(call: Node<'a>, src: &str, fun: &Factory) -> Option<Vec<(usize, Node
             let value = parts.pop()?;
             let index = match parts.as_slice() {
                 [] => i,
-                [name] => fun.params.iter().position(|p| p.name == text(*name, src))?,
+                [name] => fun
+                    .params
+                    .iter()
+                    .position(|p| p.name == unquoted(*name, src))?,
                 _ => return None,
             };
             if values.get_mut(index)?.replace(value).is_some() {
@@ -302,9 +315,9 @@ pub(super) fn collect(
             && !takes_trailing_lambda(node)
             && let Some(callee) = head(node).named_child(0)
             && (callee.kind() == "identifier"
-                && names.contains(text(callee, src))
+                && names.contains(unquoted(callee, src))
                 && !shadowed(callee, src)
-                || callee.kind() == "navigation_expression" && text(callee, src) == full)
+                || callee.kind() == "navigation_expression" && qualified(text(callee, src)) == full)
             && let Some(bound) = bind(node, src, fun)
             && let Some((target, pos, label, container, dive)) =
                 match bound.iter().find(|(i, _)| *i == slot) {
@@ -384,7 +397,7 @@ fn imports<'a>(root: Node, src: &'a str) -> Vec<Import<'a>> {
             Some(Import {
                 path,
                 alias: child(import, "identifier")
-                    .map(|n| text(n, src))
+                    .map(|n| unquoted(n, src))
                     .unwrap_or_else(|| path.rsplit('.').next().unwrap_or(path)),
                 star: import.children(&mut import.walk()).any(|n| n.kind() == "*"),
             })
@@ -448,11 +461,11 @@ fn implicit_receiver(node: Node) -> bool {
 }
 
 fn shadowed(ident: Node, src: &str) -> bool {
-    let name = text(ident, src);
+    let name = unquoted(ident, src);
     std::iter::successors(ident.parent(), |n| n.parent()).any(|scope| {
         let top = scope.kind() == "source_file";
         bindings(scope).iter().any(|(id, binding)| {
-            text(*id, src) == name && !(top && matches!(binding, Binding::Function))
+            unquoted(*id, src) == name && !(top && matches!(binding, Binding::Function))
         })
     })
 }
@@ -461,7 +474,7 @@ fn named(plain: bool, ident: Node, src: &str) -> Option<Callee> {
     if !plain || ident.kind() != "identifier" {
         return None;
     }
-    let name = text(ident, src);
+    let name = unquoted(ident, src);
     if shadowed(ident, src) {
         return None;
     }
@@ -496,7 +509,7 @@ fn named(plain: bool, ident: Node, src: &str) -> Option<Callee> {
 /// The initializer of the `val` an identifier reads, when it is declared in an enclosing scope of
 /// the same file and nothing in between declares the same name.
 fn val_initializer<'t>(ident: Node<'t>, src: &str) -> Option<Node<'t>> {
-    let name = text(ident, src);
+    let name = unquoted(ident, src);
     let mut node = ident;
     while let Some(parent) = node.parent() {
         let ordered = matches!(parent.kind(), "block" | "lambda_literal");
@@ -504,7 +517,7 @@ fn val_initializer<'t>(ident: Node<'t>, src: &str) -> Option<Node<'t>> {
             .into_iter()
             .filter(|(id, binding)| {
                 !matches!(binding, Binding::Function)
-                    && text(*id, src) == name
+                    && unquoted(*id, src) == name
                     && (!ordered || id.end_byte() <= node.start_byte())
             })
             .last();
@@ -660,7 +673,7 @@ pub(super) fn top_level_declarations<'a>(root: Node, src: &'a str) -> Vec<Declar
             }?;
             Some(Declaration {
                 package,
-                name: text(name, src),
+                name: unquoted(name, src),
                 position: start(name, src),
                 function: n.kind() == "function_declaration",
                 private: is_private(n, src),
