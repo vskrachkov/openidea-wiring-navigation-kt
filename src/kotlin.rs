@@ -513,7 +513,11 @@ fn val_initializer<'t>(ident: Node<'t>, src: &str) -> Option<Node<'t>> {
                 return None;
             };
             let parts = property.children(&mut property.walk()).collect::<Vec<_>>();
-            if !parts.iter().any(|n| n.kind() == "val") {
+            if !parts.iter().any(|n| n.kind() == "val")
+                || child(property, "getter")
+                    .and_then(|g| child(g, "function_body"))
+                    .is_some()
+            {
                 return None;
             }
             return parts

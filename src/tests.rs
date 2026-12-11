@@ -1099,3 +1099,10 @@ fn private_function_in_the_same_file_is_opened() {
         at("App.kt", 3, 12)
     );
 }
+
+#[test]
+fn val_with_a_custom_getter_is_not_followed() {
+    assert!(!opens_gather(&format!(
+        "{GATHER}class W {{\n    val input = gather()\n        get() = {{ s: String -> field(s) + s }}\n    fun wire() = Factory(input = input)\n}}\n"
+    )));
+}
