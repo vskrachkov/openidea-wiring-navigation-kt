@@ -29,7 +29,7 @@ impl LanguageFeatures for Wiring {
             return vec![];
         };
         let mut actions = Vec::new();
-        for fun in factories(tree.root_node(), &doc.text) {
+        for fun in factories(tree.root_node(), &doc.text, &doc.path) {
             for p in fun.params {
                 let pos = p.position;
                 actions.push(GutterAction {
@@ -235,7 +235,7 @@ impl Plugin for Wiring {
             .ok_or_else(|| Error::NotFound("Project".into()))?;
         let src = project.read_file(&path)?;
         let tree = self.parser.parse(&src, None).ok_or(Error::Cancelled)?;
-        let mut overloads = factories(tree.root_node(), &src)
+        let mut overloads = factories(tree.root_node(), &src, &path)
             .into_iter()
             .filter(|f| f.name == name)
             .collect::<Vec<_>>();
@@ -273,15 +273,24 @@ impl Plugin for Wiring {
         let root = project.root()?;
         let mut targets = targets
             .into_iter()
-            .map(|t| (in_tests(&t.path, &root), t))
+            .map(|t| (in_tests(&t.call, &root), t))
             .collect::<Vec<_>>();
-        targets.sort_by_key(|(test, _)| *test);
+        targets.sort_by(|(a_test, a), (b_test, b)| {
+            (a_test, &a.path, a.pos.line, a.pos.character).cmp(&(
+                b_test,
+                &b.path,
+                b.pos.line,
+                b.pos.character,
+            ))
+        });
         let mut hidden = false;
         if host::setting_bool("showOnlyProductionTargets").unwrap_or(true) {
             hidden = targets.iter().any(|(test, _)| *test);
             targets.retain(|(test, _)| !test);
         }
-        targets.retain(|(_, t)| t.rivals.as_ref().is_none_or(|r| r.fits(&project, &t.path)));
+        targets.retain(|(_, t)| t.rivals.as_ref().is_none_or(|r| r.fits(&project, &t.call)));
+        let mut seen = BTreeSet::new();
+        targets.retain(|(_, t)| seen.insert((t.path.clone(), t.pos.line, t.pos.character)));
         let title = format!("Wired arguments for {name}.{param}");
         let target = match targets.as_slice() {
             [] => {

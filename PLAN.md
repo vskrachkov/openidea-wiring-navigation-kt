@@ -79,7 +79,7 @@ The v0.1.59 plugin host loaded the compiled tree-sitter component and returned t
 - Chooser rows as in the IntelliJ popup: concise argument (whitespace collapsed, lambdas as `{ a -> … }`, 48 chars), then `Container.fn() · File.kt:line`. Done.
 
 ### Phase 4 — Default parameter values (≈ `e641446`, `b7ed880`)
-- Include the default expression when a call omits the argument.
+- Include the default expression when a call omits the argument. Done: it is listed once, classified by the omitting call sites (production wins), and its row reads `Factory() · Factory.kt:line`.
 
 ### Phase 5 — Deep-dive (≈ `8fd75ee`, `fa683ab`, `c20842a`, `664a826`, `082a9be`, `5e3740c`)
 - Single top-level call, `::ref`, single-call lambda, `val` initializer. Project sources only.

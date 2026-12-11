@@ -42,17 +42,18 @@ fn package<'a>(root: Node, src: &'a str) -> &'a str {
 pub(super) struct Parameter<'a> {
     pub(super) name: &'a str,
     pub(super) position: Position,
-    optional: bool,
+    default: Option<(Position, &'a str)>,
     type_text: &'a str,
 }
 pub(super) struct Factory<'a> {
     pub(super) name: &'a str,
+    path: &'a str,
     package: &'a str,
     pub(super) private: bool,
     pub(super) params: Vec<Parameter<'a>>,
 }
 
-pub(super) fn factories<'a>(root: Node, src: &'a str) -> Vec<Factory<'a>> {
+pub(super) fn factories<'a>(root: Node, src: &'a str, path: &'a str) -> Vec<Factory<'a>> {
     let package = package(root, src);
     let mut out = Vec::new();
     for fun in root
@@ -87,6 +88,14 @@ pub(super) fn factories<'a>(root: Node, src: &'a str) -> Vec<Factory<'a>> {
             while next.is_some_and(|n| n.is_extra()) {
                 next = next.and_then(|n| n.next_sibling());
             }
+            let default = next.filter(|n| n.kind() == "=").and_then(|mut n| {
+                loop {
+                    n = n.next_sibling()?;
+                    if !n.is_extra() {
+                        return Some((start(n, src), text(n, src)));
+                    }
+                }
+            });
             params.push(Parameter {
                 name: text(id, src),
                 position: start(id, src),
@@ -95,11 +104,12 @@ pub(super) fn factories<'a>(root: Node, src: &'a str) -> Vec<Factory<'a>> {
                     .filter(|n| n.id() != id.id())
                     .map(|n| text(n, src))
                     .unwrap_or(""),
-                optional: next.is_some_and(|n| n.kind() == "="),
+                default,
             });
         }
         out.push(Factory {
             name: text(name, src),
+            path,
             package,
             private: child(fun, "modifiers")
                 .and_then(|n| child(n, "visibility_modifier"))
@@ -112,6 +122,7 @@ pub(super) fn factories<'a>(root: Node, src: &'a str) -> Vec<Factory<'a>> {
 
 pub(super) struct Target {
     pub(super) path: String,
+    pub(super) call: String,
     pub(super) pos: Position,
     pub(super) label: String,
     pub(super) container: String,
@@ -214,7 +225,7 @@ fn bind<'a>(call: Node<'a>, src: &str, fun: &Factory) -> Option<Vec<(usize, Node
         .params
         .iter()
         .zip(&values)
-        .any(|(p, v)| !p.optional && v.is_none())
+        .any(|(p, v)| p.default.is_none() && v.is_none())
     {
         return None;
     }
@@ -268,7 +279,23 @@ pub(super) fn collect(
             && (callee.kind() == "identifier" && names.contains(text(callee, src))
                 || callee.kind() == "navigation_expression" && text(callee, src) == full)
             && let Some(bound) = bind(node, src, fun)
-            && let Some(&(_, value)) = bound.iter().find(|(i, _)| *i == slot)
+            && let Some((target, pos, label, container)) =
+                match bound.iter().find(|(i, _)| *i == slot) {
+                    Some(&(_, value)) => Some((
+                        path.to_owned(),
+                        start(value, src),
+                        concise(text(value, src)),
+                        container(value, src, path),
+                    )),
+                    None => fun.params[slot].default.map(|(pos, value)| {
+                        (
+                            fun.path.to_owned(),
+                            pos,
+                            concise(value),
+                            format!("{}()", fun.name),
+                        )
+                    }),
+                }
         {
             let types = |f: &Factory, b: &[(usize, Node)]| {
                 b.iter()
@@ -295,10 +322,11 @@ pub(super) fn collect(
             });
             out.push(Target {
                 rivals,
-                path: path.into(),
-                pos: start(value, src),
-                label: concise(text(value, src)),
-                container: container(value, src, path),
+                path: target,
+                call: path.into(),
+                pos,
+                label,
+                container,
             });
         }
         if cursor.goto_first_child() {

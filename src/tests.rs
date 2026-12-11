@@ -110,7 +110,9 @@ fn imports_nested_calls_arity_and_utf16_positions() {
     let mut plugin = Wiring::default();
     let decl = "package service\nfun make(first: Int = 0, second: String) = second";
     let tree = plugin.parser.parse(decl, None).unwrap();
-    let fun = factories(tree.root_node(), decl).pop().unwrap();
+    let fun = factories(tree.root_node(), decl, "/project/Factory.kt")
+        .pop()
+        .unwrap();
     let src = "package consumer\nimport service.make as wire\nfun configure() {\n  use(wire(1, /*😀*/ \"ok\"))\n  service.make(second = \"qualified\")\n  make(1, \"unimported\")\n  obj.wire(1, \"method\")\n  wire(1)\n  wire(1, \"two\", 3)\n}";
     let tree = plugin.parser.parse(src, None).unwrap();
     let mut targets = vec![];
@@ -154,7 +156,7 @@ fn stale_declarations_and_incomplete_searches_do_not_navigate() {
 fn anchors(src: &str) -> Vec<String> {
     let mut plugin = Wiring::default();
     let tree = plugin.parser.parse(src, None).unwrap();
-    factories(tree.root_node(), src)
+    factories(tree.root_node(), src, "/project/Factory.kt")
         .iter()
         .flat_map(|f| f.params.iter().map(|p| format!("{}.{}", f.name, p.name)))
         .collect()
@@ -163,7 +165,7 @@ fn anchors(src: &str) -> Vec<String> {
 fn wired(decl: &str, param: &str, call_sites: &[&str]) -> Vec<String> {
     let mut plugin = Wiring::default();
     let tree = plugin.parser.parse(decl, None).unwrap();
-    let (fun, slot) = factories(tree.root_node(), decl)
+    let (fun, slot) = factories(tree.root_node(), decl, "/project/Factory.kt")
         .into_iter()
         .find_map(|f| {
             let slot = f.params.iter().position(|p| p.name == param)?;
@@ -349,7 +351,9 @@ fn chooser_rows_show_a_concise_argument_its_container_and_file_line() {
     let mut plugin = Wiring::default();
     let decl = "fun make(value: Any) = value";
     let tree = plugin.parser.parse(decl, None).unwrap();
-    let fun = factories(tree.root_node(), decl).pop().unwrap();
+    let fun = factories(tree.root_node(), decl, "/project/Factory.kt")
+        .pop()
+        .unwrap();
     let src = "class Producer {\n  fun produce() = make(value = { event,\n    context -> handle(event) })\n  companion object { val a = make({ handle() }) }\n}\nfun wire() = make(\"a very long argument that keeps going well past the popup limit\")\nval top = make(1)";
     let tree = plugin.parser.parse(src, None).unwrap();
     let mut targets = vec![];
@@ -507,4 +511,96 @@ fn test_paths_are_classified_by_source_set() {
     ] {
         assert_eq!(in_tests(path, "/project"), test, "{path}");
     }
+}
+
+#[test]
+fn omitted_argument_is_wired_to_the_default_value() {
+    assert_eq!(
+        wired(
+            "fun Factory(input: (String) -> String = ::gatherInput) = Unit",
+            "input",
+            &["fun wire() {\n    Factory()\n}"],
+        ),
+        ["::gatherInput"]
+    );
+}
+
+#[test]
+fn default_value_is_ignored_when_every_call_passes_the_argument() {
+    assert_eq!(
+        wired(
+            "fun Factory(input: String = \"default\") = Unit",
+            "input",
+            &["fun wire() {\n    Factory(input = \"explicit\")\n}"],
+        ),
+        ["\"explicit\""]
+    );
+}
+
+#[test]
+fn default_value_is_listed_once_alongside_explicit_wirings() {
+    let mock = MockHost::install();
+    let decl_path = "/project/core/src/main/kotlin/Factory.kt";
+    let decl = "fun Factory(input: String = \"default\") = Unit";
+    let calls = [
+        (
+            "/project/app/src/main/kotlin/App.kt",
+            "fun wire() {\n    Factory(input = \"explicit\")\n    Factory()\n}",
+        ),
+        (
+            "/project/app/src/main/kotlin/More.kt",
+            "val more = Factory()",
+        ),
+        (
+            "/project/app/src/test/kotlin/AppTest.kt",
+            "val test = Factory()",
+        ),
+    ];
+    mock.add_file(decl_path, decl);
+    for (path, src) in calls {
+        mock.add_file(path, src);
+    }
+    mock.on_search(move |_, _| {
+        Ok(TextSearch {
+            matches: calls
+                .iter()
+                .map(|(p, _)| TextMatch {
+                    location: Location {
+                        path: p.to_string(),
+                        range: Range::new(Position::new(0, 0), Position::new(0, 0)),
+                    },
+                    line: String::new(),
+                })
+                .collect(),
+            limit_hit: false,
+        })
+    });
+    let mut plugin = Wiring::default();
+    let action = plugin
+        .gutter_actions(&Document {
+            path: decl_path.into(),
+            language: "kotlin".into(),
+            version: 1,
+            text: decl.into(),
+        })
+        .remove(0);
+    for (answer, opened) in [
+        ("0", ("/project/app/src/main/kotlin/App.kt", 1, 20)),
+        ("1", (decl_path, 0, 28)),
+    ] {
+        mock.answer_next_prompt(Some(&[answer]));
+        plugin
+            .run_command("navigate", &mock.invocation(), action.argument.as_deref())
+            .unwrap();
+        assert_eq!(
+            mock.opened_locations().last(),
+            Some(&(opened.0.into(), opened.1, opened.2))
+        );
+    }
+    mock.answer_next_prompt(Some(&["2"]));
+    assert!(
+        plugin
+            .run_command("navigate", &mock.invocation(), action.argument.as_deref())
+            .is_err()
+    );
 }
