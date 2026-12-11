@@ -41,6 +41,10 @@ The original `wire#pkg.Fn#a#` alias scheme also assumed an arbitrary prefix matc
 
 The acceptance check passes, so the gutter action becomes the navigation path. The timings cover the small fixture only.
 
+**Real-project timing.** On `letyshops/notification-service` (541 `.kt` files, 1.8 MB), the v0.1.59 host indexed the project in 146 ms. Computing a file's gutter actions took under 6 ms. A click took 11–39 ms to reach its chooser or target. `ConnectDatabase.settings` listed all 9 app wirings in 39 ms.
+
+**Overload gap found there.** `StoreNotificationStep(db: Database)` and `StoreNotificationStep(store: suspend …)` both take one argument, so each positional call such as `StoreNotificationStep(db)` is listed under both parameters. Arity and named arguments cannot tell these apart.
+
 ## Building the spike
 
 The plugin pins the SDK to OpenIDEA v0.1.59. The Kotlin grammar is `tree-sitter-kotlin-ng` 1.1.0 with tree-sitter 0.25.10, the same pair used by this OpenIDEA release. Building the C grammar requires the WASI SDK. The project toolchain file supplies the Rust target. On the development machine:
