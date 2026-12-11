@@ -73,14 +73,16 @@ fn candidate_paths(project: &Project, name: &str) -> Result<BTreeSet<String>, Er
 }
 
 impl Target {
-    fn pick_item(&self, index: usize, root: &str) -> PickItem {
-        let path = std::path::Path::new(&self.path);
-        let relative = path.strip_prefix(root).unwrap_or(path);
+    fn pick_item(&self, index: usize) -> PickItem {
+        let file = std::path::Path::new(&self.path)
+            .file_name()
+            .map(|f| f.to_string_lossy())
+            .unwrap_or_default();
         PickItem::new(&index.to_string(), &self.label).description(&format!(
-            "{}:{}:{}",
-            relative.display(),
-            self.pos.line + 1,
-            self.pos.character + 1
+            "{} · {}:{}",
+            self.container,
+            file,
+            self.pos.line + 1
         ))
     }
 }
@@ -262,11 +264,10 @@ impl Plugin for Wiring {
             }
             [one] => one,
             _ => {
-                let root = project.root()?;
                 let items = targets
                     .iter()
                     .enumerate()
-                    .map(|(i, t)| t.pick_item(i, &root))
+                    .map(|(i, t)| t.pick_item(i))
                     .collect::<Vec<_>>();
                 // pick_at answers None on every click in OpenIDEA 0.1.59: its popup reports
                 // the close before running the chosen item.

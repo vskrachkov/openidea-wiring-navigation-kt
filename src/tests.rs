@@ -343,3 +343,46 @@ fn types_compare_without_qualifiers_markup_or_parameter_names() {
     ));
     assert!(!same_type("Database", "Database?"));
 }
+
+#[test]
+fn chooser_rows_show_a_concise_argument_its_container_and_file_line() {
+    let mut plugin = Wiring::default();
+    let decl = "fun make(value: Any) = value";
+    let tree = plugin.parser.parse(decl, None).unwrap();
+    let fun = factories(tree.root_node(), decl).pop().unwrap();
+    let src = "class Producer {\n  fun produce() = make(value = { event,\n    context -> handle(event) })\n  companion object { val a = make({ handle() }) }\n}\nfun wire() = make(\"a very long argument that keeps going well past the popup limit\")\nval top = make(1)";
+    let tree = plugin.parser.parse(src, None).unwrap();
+    let mut targets = vec![];
+    collect(
+        tree.root_node(),
+        src,
+        "/project/app/Wiring.kt",
+        &fun,
+        0,
+        &[],
+        &mut targets,
+    );
+    let rows = targets
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            let item = t.pick_item(i);
+            (item.label, item.description.unwrap())
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        rows,
+        [
+            (
+                "{ event, context -> … }".into(),
+                "Producer.produce() · Wiring.kt:2".into()
+            ),
+            ("{ handle() }".into(), "Companion · Wiring.kt:4".into()),
+            (
+                "\"a very long argument that keeps going well pas…".into(),
+                "wire() · Wiring.kt:6".into()
+            ),
+            ("1".into(), "Wiring · Wiring.kt:7".into()),
+        ] as [(String, String); 4]
+    );
+}

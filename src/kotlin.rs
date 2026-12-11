@@ -114,6 +114,7 @@ pub(super) struct Target {
     pub(super) path: String,
     pub(super) pos: Position,
     pub(super) label: String,
+    pub(super) container: String,
     pub(super) rivals: Option<Rivals>,
 }
 
@@ -123,6 +124,58 @@ pub(super) struct Rivals {
     pub(super) args: Vec<(Position, Position)>,
     pub(super) chosen: Vec<String>,
     pub(super) others: Vec<Vec<String>>,
+}
+
+const MAX_LABEL: usize = 48;
+
+fn concise(expression: &str) -> String {
+    let line = expression.split_whitespace().collect::<Vec<_>>().join(" ");
+    if let Some(body) = line.strip_prefix('{')
+        && let Some((params, _)) = body.split_once("->")
+    {
+        let params = params.trim();
+        return if params.is_empty() {
+            "{ … }".into()
+        } else {
+            format!("{{ {params} -> … }}")
+        };
+    }
+    if line.chars().count() > MAX_LABEL {
+        let head: String = line.chars().take(MAX_LABEL - 1).collect();
+        format!("{}…", head.trim_end())
+    } else {
+        line
+    }
+}
+
+fn container(node: Node, src: &str, path: &str) -> String {
+    let mut function = None;
+    let mut class = None;
+    let mut parent = node.parent();
+    while let Some(n) = parent {
+        match n.kind() {
+            "function_declaration" if function.is_none() => {
+                function = n.child_by_field_name("name").map(|n| text(n, src));
+            }
+            "class_declaration" | "object_declaration" | "companion_object" if class.is_none() => {
+                class = Some(
+                    n.child_by_field_name("name")
+                        .map_or("Companion", |n| text(n, src)),
+                );
+            }
+            _ => {}
+        }
+        parent = n.parent();
+    }
+    match (class, function) {
+        (Some(c), Some(f)) => format!("{c}.{f}()"),
+        (None, Some(f)) => format!("{f}()"),
+        (Some(c), None) => c.into(),
+        (None, None) => std::path::Path::new(path)
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+    }
 }
 
 fn bind<'a>(call: Node<'a>, src: &str, fun: &Factory) -> Option<Vec<(usize, Node<'a>)>> {
@@ -244,13 +297,8 @@ pub(super) fn collect(
                 rivals,
                 path: path.into(),
                 pos: start(value, src),
-                label: text(value, src)
-                    .lines()
-                    .next()
-                    .unwrap_or("")
-                    .chars()
-                    .take(100)
-                    .collect(),
+                label: concise(text(value, src)),
+                container: container(value, src, path),
             });
         }
         if cursor.goto_first_child() {
