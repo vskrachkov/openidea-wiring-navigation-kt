@@ -1532,3 +1532,30 @@ fn explicit_import_of_the_factory_wins_over_a_star_import() {
     let call = "package c\n\nimport a.factory\nimport b.*\n\nfun wire() = factory(7)";
     assert_eq!(wired(decl, "x", &[call]), ["7"]);
 }
+
+#[test]
+fn local_declaration_hides_only_later_calls() {
+    let decl = "fun factory(x: Int) = x";
+    let call = "fun wire() {\n    factory(7)\n    val factory = { x: Int -> x }\n    factory(9)\n}";
+    assert_eq!(wired(decl, "x", &[call]), ["7"]);
+}
+
+#[test]
+fn local_val_does_not_hide_a_call_in_its_own_initializer() {
+    let decl = "fun factory(x: Int) = x";
+    let call = "fun wire() {\n    val factory = factory(7)\n}";
+    assert_eq!(wired(decl, "x", &[call]), ["7"]);
+}
+
+#[test]
+fn local_declaration_hides_only_later_invocations_of_a_function_value() {
+    let step = "fun Step(handler: (String) -> String = ::handle) {\n    handler(\"a\")\n    val handler = { s: String -> s }\n    handler(\"b\")\n}";
+    assert_eq!(wired(HANDLE, "value", &[step]), ["\"a\""]);
+}
+
+#[test]
+fn local_function_hides_calls_inside_its_own_body() {
+    let decl = "fun factory(x: Int) = x";
+    let call = "fun wire() {\n    fun factory(x: Int): Int = if (x > 0) factory(x - 1) else 0\n}";
+    assert!(wired(decl, "x", &[call]).is_empty());
+}

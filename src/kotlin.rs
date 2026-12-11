@@ -276,14 +276,37 @@ fn bind<'a>(call: Node<'a>, src: &str, fun: &Factory) -> Option<Vec<(usize, Node
 
 /// Whether a name read inside a function reaches past every scope between them.
 fn reaches(ident: Node, function: Node, name: &str, src: &str) -> bool {
-    !std::iter::successors(ident.parent(), |n| n.parent())
-        .take_while(|n| n.id() != function.id())
-        .any(|scope| {
+    !scopes(ident)
+        .take_while(|(scope, _)| scope.id() != function.id())
+        .any(|(scope, from)| {
             declares_it(scope, name)
-                || bindings(scope)
+                || declared_before(scope, from)
                     .iter()
                     .any(|(id, _)| unquoted(*id, src) == name)
         })
+}
+
+/// Each enclosing scope of a node, with the child of that scope the node is in.
+fn scopes(node: Node) -> impl Iterator<Item = (Node, Node)> {
+    std::iter::successors(node.parent().map(|scope| (scope, node)), |(scope, _)| {
+        scope.parent().map(|parent| (parent, *scope))
+    })
+}
+
+/// The bindings of a scope visible from one of its children: in blocks and lambdas only those
+/// declared before it, and a local function inside itself.
+fn declared_before<'t>(scope: Node<'t>, from: Node) -> Vec<(Node<'t>, Binding<'t>)> {
+    let ordered = matches!(scope.kind(), "block" | "lambda_literal");
+    bindings(scope)
+        .into_iter()
+        .filter(|(id, binding)| {
+            !ordered
+                || id.end_byte() <= from.start_byte()
+                || matches!(binding, Binding::Function)
+                    && from.start_byte() <= id.start_byte()
+                    && id.end_byte() <= from.end_byte()
+        })
+        .collect()
 }
 
 fn walk<'t>(function: Node<'t>, mut visit: impl FnMut(Node<'t>)) {
@@ -716,10 +739,10 @@ fn declares_it(scope: Node, name: &str) -> bool {
 
 fn shadowed(ident: Node, src: &str) -> bool {
     let name = unquoted(ident, src);
-    std::iter::successors(ident.parent(), |n| n.parent()).any(|scope| {
+    scopes(ident).any(|(scope, from)| {
         let top = scope.kind() == "source_file";
         declares_it(scope, name)
-            || bindings(scope).iter().any(|(id, binding)| {
+            || declared_before(scope, from).iter().any(|(id, binding)| {
                 unquoted(*id, src) == name && !(top && matches!(binding, Binding::Function))
             })
     })
@@ -793,26 +816,18 @@ pub(super) fn chained(root: Node, src: &str, position: Position) -> Option<Calle
 /// file; in blocks and lambdas only declarations before the identifier count.
 fn binding_of<'t>(ident: Node<'t>, src: &str) -> Option<(Node<'t>, Node<'t>, Binding<'t>)> {
     let name = unquoted(ident, src);
-    let mut node = ident;
-    while let Some(parent) = node.parent() {
-        if declares_it(parent, name) {
-            return Some((parent, parent, Binding::Value(None)));
+    scopes(ident).find_map(|(scope, from)| {
+        if declares_it(scope, name) {
+            return Some((scope, scope, Binding::Value(None)));
         }
-        let ordered = matches!(parent.kind(), "block" | "lambda_literal");
-        let found = bindings(parent)
+        declared_before(scope, from)
             .into_iter()
             .filter(|(id, binding)| {
-                !matches!(binding, Binding::Function)
-                    && unquoted(*id, src) == name
-                    && (!ordered || id.end_byte() <= node.start_byte())
+                !matches!(binding, Binding::Function) && unquoted(*id, src) == name
             })
-            .last();
-        if let Some((id, binding)) = found {
-            return Some((parent, id, binding));
-        }
-        node = parent;
-    }
-    None
+            .last()
+            .map(|(id, binding)| (scope, id, binding))
+    })
 }
 
 /// The initializer of the `val` an identifier reads, when it is declared in an enclosing scope of
