@@ -86,9 +86,10 @@ The v0.1.59 plugin host loaded the compiled tree-sitter component and returned t
   top-level function opens that function when every visible target reaches it. Resolution is
   syntactic: explicit imports, then the call's package, then star imports; any declaration of the
   name in an enclosing scope hides the function. Several declarations of the name (overloads, a
-  class or a property), private declarations in other files, and arguments inside lambdas,
-  extension functions or classes with supertypes, or lambdas for parameters with a receiver type,
-  where an implicit receiver may own the name, keep the list. Later: confirm with kotlin-lsp `textDocument/definition`
+  class or a property), private declarations in other files, and arguments inside extension
+  functions or classes with supertypes, or lambdas for parameters with a receiver type, where an
+  implicit receiver may own the name, keep the list. Calls inside other lambdas (DI blocks, `run`)
+  still jump, so a scope function such as `with(c)` whose receiver has the name opens the wrong one. Later: confirm with kotlin-lsp `textDocument/definition`
   to cover those and inherited members.
 
 ### Phase 6 — Function values (≈ `5e54d5a`, `4b9a525`)

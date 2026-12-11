@@ -456,7 +456,6 @@ fn callee_of(value: Node, src: &str, receiver: bool) -> Option<Callee> {
 
 fn implicit_receiver(node: Node) -> bool {
     std::iter::successors(node.parent(), |n| n.parent()).any(|n| match n.kind() {
-        "lambda_literal" => true,
         "function_declaration" => n.children(&mut n.walk()).any(|c| c.kind() == "."),
         "class_declaration" | "object_declaration" | "companion_object" | "object_literal" => {
             child(n, "delegation_specifiers").is_some()

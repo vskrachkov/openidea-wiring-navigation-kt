@@ -967,16 +967,9 @@ fn call_inside_an_extension_function_stays_on_the_argument() {
 }
 
 #[test]
-fn val_read_inside_a_lambda_stays_on_the_argument() {
-    assert!(!opens_gather(&format!(
-        "{GATHER}class Config {{\n    val input: (String) -> String = {{ it }}\n}}\nval input = gather()\nfun wire(c: Config) = with(c) {{ Factory(input = input) }}\n"
-    )));
-}
-
-#[test]
-fn call_inside_a_lambda_stays_on_the_argument() {
-    assert!(!opens_gather(&format!(
-        "{GATHER}fun wire() = run {{ Factory(input = gather()) }}\n"
+fn call_inside_a_lambda_opens_the_called_function() {
+    assert!(opens_gather(&format!(
+        "{GATHER}fun wire() = module {{\n    single {{ Factory(input = gather()) }}\n}}\n"
     )));
 }
 
