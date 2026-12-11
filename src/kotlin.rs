@@ -602,6 +602,34 @@ fn named(plain: bool, ident: Node, src: &str) -> Option<Callee> {
     Some(Callee { tiers })
 }
 
+/// The function the top-level function declared at a position hands over to: what its single
+/// expression body, or the single `return` of its block body, resolves to.
+pub(super) fn chained(root: Node, src: &str, position: Position) -> Option<Callee> {
+    fn only(node: Node) -> Option<Node> {
+        let mut parts = node
+            .named_children(&mut node.walk())
+            .filter(|n| !n.is_extra())
+            .collect::<Vec<_>>();
+        parts.pop().filter(|_| parts.is_empty())
+    }
+    let function = root.named_children(&mut root.walk()).find(|n| {
+        n.kind() == "function_declaration"
+            && n.child_by_field_name("name")
+                .is_some_and(|id| start(id, src) == position)
+    })?;
+    let body = only(child(function, "function_body")?)?;
+    let expression = if body.kind() == "block" {
+        let statement = only(body).filter(|n| n.kind() == "return_expression")?;
+        statement
+            .named_children(&mut statement.walk())
+            .filter(|n| !n.is_extra())
+            .last()?
+    } else {
+        body
+    };
+    callee_of(expression, src, false)
+}
+
 /// The initializer of the `val` an identifier reads, when it is declared in an enclosing scope of
 /// the same file and nothing in between declares the same name.
 fn val_initializer<'t>(ident: Node<'t>, src: &str) -> Option<Node<'t>> {

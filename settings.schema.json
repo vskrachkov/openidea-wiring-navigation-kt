@@ -5,6 +5,12 @@
       "title": "Show only production targets",
       "description": "Hide wired arguments in test sources (src/test, src/*Test, src/testFixtures).",
       "default": true
+    },
+    "recursiveDeepDive": {
+      "type": "boolean",
+      "title": "Recursive deep dive",
+      "description": "Follow the opened function further while its body only hands over to another project function, up to 5 steps.",
+      "default": false
     }
   }
 }

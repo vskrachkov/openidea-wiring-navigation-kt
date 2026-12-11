@@ -7,7 +7,7 @@ use std::collections::{BTreeSet, HashMap};
 use tree_sitter::Parser;
 
 mod kotlin;
-use kotlin::{Callee, Rivals, Target, collect, factories, top_level_declarations};
+use kotlin::{Callee, Rivals, Target, chained, collect, factories, top_level_declarations};
 
 struct Wiring {
     parser: Parser,
@@ -50,10 +50,43 @@ impl LanguageFeatures for Wiring {
 
 type Place = (String, u32, u32);
 
+const MAX_HOPS: usize = 5;
+
 impl Wiring {
+    /// The function a callee names, followed through up to `hops` functions that hand over to
+    /// another one, stopping where the chain comes back to a function it already passed.
+    fn implementation(
+        &mut self,
+        project: &Project,
+        callee: &Callee,
+        from: &str,
+        hops: usize,
+    ) -> Option<Place> {
+        let mut place = self.declaration(project, callee, from)?;
+        let mut visited = BTreeSet::from([place.clone()]);
+        for _ in 0..hops {
+            let Some(next) = project
+                .read_file(&place.0)
+                .ok()
+                .and_then(|src| {
+                    let tree = self.parser.parse(&src, None)?;
+                    chained(tree.root_node(), &src, Position::new(place.1, place.2))
+                })
+                .and_then(|callee| self.declaration(project, &callee, &place.0))
+            else {
+                break;
+            };
+            place = next;
+            if !visited.insert(place.clone()) {
+                break;
+            }
+        }
+        Some(place)
+    }
+
     /// The project top-level function a callee names, when the first lookup tier that finds a
     /// declaration visible from the caller's file finds exactly that one function.
-    fn implementation(&mut self, project: &Project, callee: &Callee, from: &str) -> Option<Place> {
+    fn declaration(&mut self, project: &Project, callee: &Callee, from: &str) -> Option<Place> {
         let names = callee
             .tiers
             .iter()
@@ -94,6 +127,7 @@ impl Wiring {
         &mut self,
         project: &Project,
         targets: &[(bool, Target)],
+        hops: usize,
     ) -> Option<Place> {
         let mut resolved: HashMap<(&Callee, &str), Option<Place>> = HashMap::new();
         let mut shared = None;
@@ -102,7 +136,7 @@ impl Wiring {
             let place = match resolved.get(&key) {
                 Some(place) => place.clone(),
                 None => {
-                    let place = self.implementation(project, key.0, key.1);
+                    let place = self.implementation(project, key.0, key.1, hops);
                     resolved.insert(key, place.clone());
                     place
                 }
@@ -358,7 +392,13 @@ impl Plugin for Wiring {
         targets.retain(|(_, t)| t.rivals.as_ref().is_none_or(|r| r.fits(&project, &t.call)));
         let mut seen = BTreeSet::new();
         targets.retain(|(_, t)| seen.insert((t.path.clone(), t.pos.line, t.pos.character)));
-        if let Some((path, line, character)) = self.shared_implementation(&project, &targets) {
+        let hops = if host::setting_bool("recursiveDeepDive").unwrap_or(false) {
+            MAX_HOPS
+        } else {
+            0
+        };
+        if let Some((path, line, character)) = self.shared_implementation(&project, &targets, hops)
+        {
             host::open_location(&path, line, character)?;
             return Ok(None);
         }

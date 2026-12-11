@@ -717,7 +717,18 @@ fn dive(files: &[(&str, &str)]) -> Option<(String, u32, u32)> {
 }
 
 fn dive_from(files: &[(&str, &str)], anchor: usize) -> Option<(String, u32, u32)> {
+    dive_with(files, anchor, false)
+}
+
+fn recursive_dive(files: &[(&str, &str)]) -> Option<(String, u32, u32)> {
+    dive_with(files, 0, true)
+}
+
+fn dive_with(files: &[(&str, &str)], anchor: usize, recursive: bool) -> Option<(String, u32, u32)> {
     let mock = MockHost::install();
+    if recursive {
+        mock.set_setting("recursiveDeepDive", "true");
+    }
     let files = files
         .iter()
         .map(|(path, src)| (format!("/project/src/main/kotlin/{path}"), src.to_string()))
@@ -1178,5 +1189,84 @@ fn gutter_action_opens_the_invocation_argument_of_a_function_value() {
     assert_eq!(
         dive(&[("Handle.kt", HANDLE), ("Step.kt", step)]),
         at("Step.kt", 0, 74)
+    );
+}
+
+const CHAIN_APP: &str = "fun GatherInput(dependency: String) = GatherInputImpl(dependency)\n\nfun wire() {\n    Factory(input = GatherInput(\"dependency\"))\n}";
+const CHAIN_IMPL: &str =
+    "fun GatherInputImpl(dependency: String): (String) -> String = { value -> dependency + value }";
+
+#[test]
+fn recursive_deep_dive_follows_an_expression_bodied_chain() {
+    assert_eq!(
+        recursive_dive(&[
+            ("Factory.kt", DIVE_FACTORY),
+            ("App.kt", CHAIN_APP),
+            ("Impl.kt", CHAIN_IMPL)
+        ]),
+        at("Impl.kt", 0, 4)
+    );
+}
+
+#[test]
+fn deep_dive_stops_at_the_called_function_without_the_setting() {
+    assert_eq!(
+        dive(&[
+            ("Factory.kt", DIVE_FACTORY),
+            ("App.kt", CHAIN_APP),
+            ("Impl.kt", CHAIN_IMPL)
+        ]),
+        at("App.kt", 0, 4)
+    );
+}
+
+#[test]
+fn recursive_deep_dive_follows_a_single_return_statement() {
+    let app = "fun GatherInput(dependency: String): (String) -> String {\n    // delegates\n    return GatherInputImpl(dependency)\n}\n\nfun wire() {\n    Factory(input = GatherInput(\"dependency\"))\n}";
+    assert_eq!(
+        recursive_dive(&[
+            ("Factory.kt", DIVE_FACTORY),
+            ("App.kt", app),
+            ("Impl.kt", CHAIN_IMPL)
+        ]),
+        at("Impl.kt", 0, 4)
+    );
+}
+
+#[test]
+fn recursive_deep_dive_stops_at_a_body_doing_more_than_one_thing() {
+    let app = "fun GatherInput(dependency: String): (String) -> String {\n    log(dependency)\n    return GatherInputImpl(dependency)\n}\n\nfun wire() {\n    Factory(input = GatherInput(\"dependency\"))\n}";
+    assert_eq!(
+        recursive_dive(&[
+            ("Factory.kt", DIVE_FACTORY),
+            ("App.kt", app),
+            ("Impl.kt", CHAIN_IMPL)
+        ]),
+        at("App.kt", 0, 4)
+    );
+}
+
+#[test]
+fn recursive_deep_dive_stops_a_chain_at_the_depth_limit() {
+    let app = "fun Step0() = Step1()\nfun Step1() = Step2()\nfun Step2() = Step3()\nfun Step3() = Step4()\nfun Step4() = Step5()\nfun Step5() = Step6()\nfun Step6() = Step7()\nfun Step7() = \"done\"\nfun wire() {\n    Factory(input = Step0())\n}";
+    assert_eq!(
+        recursive_dive(&[
+            ("Factory.kt", "fun Factory(input: String) = Unit\n"),
+            ("App.kt", app)
+        ]),
+        at("App.kt", 5, 4)
+    );
+}
+
+#[test]
+fn recursive_deep_dive_stops_a_cycle_where_it_started() {
+    let app =
+        "fun Ping() = Pong()\nfun Pong() = Ping()\nfun wire() {\n    Factory(input = Ping())\n}";
+    assert_eq!(
+        recursive_dive(&[
+            ("Factory.kt", "fun Factory(input: String) = Unit\n"),
+            ("App.kt", app)
+        ]),
+        at("App.kt", 0, 4)
     );
 }
