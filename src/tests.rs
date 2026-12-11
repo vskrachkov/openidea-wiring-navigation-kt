@@ -366,7 +366,7 @@ fn chooser_rows_show_a_concise_argument_its_container_and_file_line() {
         .iter()
         .enumerate()
         .map(|(i, t)| {
-            let item = t.pick_item(i);
+            let item = t.pick_item(i, false);
             (item.label, item.description.unwrap())
         })
         .collect::<Vec<_>>();
@@ -385,4 +385,126 @@ fn chooser_rows_show_a_concise_argument_its_container_and_file_line() {
             ("1".into(), "Wiring · Wiring.kt:7".into()),
         ] as [(String, String); 4]
     );
+}
+
+fn navigate_rows(mock: &MockHost, files: &[(&str, &str)]) -> Vec<String> {
+    let decl = "package wire\nfun make(value: Int) = value";
+    let decl_path = "/project/core/src/main/kotlin/Make.kt";
+    mock.add_file(decl_path, decl);
+    let mut paths = vec![];
+    for (path, src) in files {
+        mock.add_file(path, src);
+        paths.push(path.to_string());
+    }
+    mock.on_search(move |_, _| {
+        Ok(TextSearch {
+            matches: paths
+                .iter()
+                .map(|p| TextMatch {
+                    location: Location {
+                        path: p.clone(),
+                        range: Range::new(Position::new(0, 0), Position::new(0, 0)),
+                    },
+                    line: String::new(),
+                })
+                .collect(),
+            limit_hit: false,
+        })
+    });
+    let mut plugin = Wiring::default();
+    let action = plugin
+        .gutter_actions(&Document {
+            path: decl_path.into(),
+            language: "kotlin".into(),
+            version: 1,
+            text: decl.into(),
+        })
+        .remove(0);
+    let mut opened = vec![];
+    for i in 0.. {
+        mock.answer_next_prompt(Some(&[&i.to_string()]));
+        let before = mock.opened_locations().len();
+        if plugin
+            .run_command("navigate", &mock.invocation(), action.argument.as_deref())
+            .is_err()
+            || mock.opened_locations().len() == before
+        {
+            break;
+        }
+        opened.push(mock.opened_locations().last().unwrap().0.clone());
+        if opened.len() > 1 && opened[0] == *opened.last().unwrap() {
+            opened.pop();
+            break;
+        }
+    }
+    opened
+}
+
+const MAIN_CALL: (&str, &str) = (
+    "/project/app/src/main/kotlin/App.kt",
+    "import wire.make\nval a = make(1)",
+);
+const TEST_CALLS: [(&str, &str); 3] = [
+    (
+        "/project/app/src/test/kotlin/AppTest.kt",
+        "import wire.make\nval b = make(2)",
+    ),
+    (
+        "/project/app/src/integrationTest/kotlin/AppIT.kt",
+        "import wire.make\nval c = make(3)",
+    ),
+    (
+        "/project/app/src/testFixtures/kotlin/Fixture.kt",
+        "import wire.make\nval d = make(4)",
+    ),
+];
+
+#[test]
+fn test_sources_are_hidden_by_default() {
+    let mock = MockHost::install();
+    let mut files = vec![MAIN_CALL];
+    files.extend(TEST_CALLS);
+    assert_eq!(navigate_rows(&mock, &files), [MAIN_CALL.0]);
+}
+
+#[test]
+fn test_sources_follow_production_ones_when_the_setting_is_off() {
+    let mock = MockHost::install();
+    mock.set_setting("showOnlyProductionTargets", "false");
+    let mut files = TEST_CALLS.to_vec();
+    files.push(MAIN_CALL);
+    assert_eq!(
+        navigate_rows(&mock, &files),
+        [
+            MAIN_CALL.0,
+            "/project/app/src/integrationTest/kotlin/AppIT.kt",
+            "/project/app/src/test/kotlin/AppTest.kt",
+            "/project/app/src/testFixtures/kotlin/Fixture.kt",
+        ]
+    );
+}
+
+#[test]
+fn only_test_call_sites_explain_the_setting() {
+    let mock = MockHost::install();
+    assert!(navigate_rows(&mock, &TEST_CALLS[..1]).is_empty());
+    assert!(
+        mock.notifications()
+            .last()
+            .is_some_and(|n| n.body.contains("Show only production targets"))
+    );
+}
+
+#[test]
+fn test_paths_are_classified_by_source_set() {
+    for (path, test) in [
+        ("/project/app/src/test/kotlin/A.kt", true),
+        ("/project/app/src/jvmTest/kotlin/A.kt", true),
+        ("/project/app/src/testFixtures/kotlin/A.kt", true),
+        ("/project/app/src/main/kotlin/test/A.kt", false),
+        ("/project/test/src/main/kotlin/A.kt", false),
+        ("/project/src/main/kotlin/A.kt", false),
+    ] {
+        assert_eq!(in_tests(path, "/project"), test, "{path}");
+    }
 }

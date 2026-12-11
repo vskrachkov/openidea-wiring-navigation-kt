@@ -1,0 +1,10 @@
+{
+  "properties": {
+    "showOnlyProductionTargets": {
+      "type": "boolean",
+      "title": "Show only production targets",
+      "description": "Hide wired arguments in test sources (src/test, src/*Test, src/testFixtures).",
+      "default": true
+    }
+  }
+}

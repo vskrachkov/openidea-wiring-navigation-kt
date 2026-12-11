@@ -72,17 +72,36 @@ fn candidate_paths(project: &Project, name: &str) -> Result<BTreeSet<String>, Er
         .collect())
 }
 
+fn in_tests(path: &str, root: &str) -> bool {
+    let path = std::path::Path::new(path);
+    let mut parts = path
+        .strip_prefix(root)
+        .unwrap_or(path)
+        .iter()
+        .map(|p| p.to_string_lossy());
+    while let Some(part) = parts.next() {
+        if part == "src"
+            && let Some(set) = parts.clone().next()
+            && (set.starts_with("test") || set.ends_with("Test"))
+        {
+            return true;
+        }
+    }
+    false
+}
+
 impl Target {
-    fn pick_item(&self, index: usize) -> PickItem {
+    fn pick_item(&self, index: usize, test: bool) -> PickItem {
         let file = std::path::Path::new(&self.path)
             .file_name()
             .map(|f| f.to_string_lossy())
             .unwrap_or_default();
         PickItem::new(&index.to_string(), &self.label).description(&format!(
-            "{} · {}:{}",
+            "{} · {}:{}{}",
             self.container,
             file,
-            self.pos.line + 1
+            self.pos.line + 1,
+            if test { " · test" } else { "" }
         ))
     }
 }
@@ -251,15 +270,27 @@ impl Plugin for Wiring {
                 &mut targets,
             );
         }
-        targets.retain(|t| t.rivals.as_ref().is_none_or(|r| r.fits(&project, &t.path)));
+        let root = project.root()?;
+        let mut targets = targets
+            .into_iter()
+            .map(|t| (in_tests(&t.path, &root), t))
+            .collect::<Vec<_>>();
+        targets.sort_by_key(|(test, _)| *test);
+        let mut hidden = false;
+        if host::setting_bool("showOnlyProductionTargets").unwrap_or(true) {
+            hidden = targets.iter().any(|(test, _)| *test);
+            targets.retain(|(test, _)| !test);
+        }
+        targets.retain(|(_, t)| t.rivals.as_ref().is_none_or(|r| r.fits(&project, &t.path)));
         let title = format!("Wired arguments for {name}.{param}");
         let target = match targets.as_slice() {
             [] => {
-                host::notify(
-                    NotificationLevel::Info,
-                    &title,
-                    "No matching Kotlin call sites",
-                );
+                let message = if hidden {
+                    "Only test sources wire this argument; turn off \"Show only production targets\" in Settings › Plugins to list them"
+                } else {
+                    "No matching Kotlin call sites"
+                };
+                host::notify(NotificationLevel::Info, &title, message);
                 return Ok(None);
             }
             [one] => one,
@@ -267,7 +298,7 @@ impl Plugin for Wiring {
                 let items = targets
                     .iter()
                     .enumerate()
-                    .map(|(i, t)| t.pick_item(i))
+                    .map(|(i, (test, t))| t.pick_item(i, *test))
                     .collect::<Vec<_>>();
                 // pick_at answers None on every click in OpenIDEA 0.1.59: its popup reports
                 // the close before running the chosen item.
@@ -278,6 +309,7 @@ impl Plugin for Wiring {
                 targets.get(index).ok_or(Error::Stale)?
             }
         };
+        let target = &target.1;
         host::open_location(&target.path, target.pos.line, target.pos.character)?;
         Ok(None)
     }

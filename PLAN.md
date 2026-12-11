@@ -73,8 +73,10 @@ The v0.1.59 plugin host loaded the compiled tree-sitter component and returned t
 - The gutter action's tooltip is the IntelliJ text, "Navigate to factory wiring argument". A custom gutter icon is not needed; the host's `navigate` glyph stays.
 
 ### Phase 3 — Test-source filtering & settings (≈ `c312ed2`, `98b88bd`, `ee4f4e4`, `0476da0`)
-- `contributes.settings` page: "Show only production targets" (default on).
-- Classify by call-site path. Apply the current setting when collecting targets.
+- `contributes.settings` page: "Show only production targets" (default on). Done.
+- OpenIDEA gives plugins no test-source roots, so a call site is a test when the folder after a `src` segment starts with `test` or ends with `Test` (`src/test`, `src/integrationTest`, `src/jvmTest`, `src/testFixtures`). The setting is read on each click, so no refresh is needed.
+- With the setting off, test targets follow production ones and their rows end with "· test". If only test call sites exist, the notice points at the setting.
+- Chooser rows as in the IntelliJ popup: concise argument (whitespace collapsed, lambdas as `{ a -> … }`, 48 chars), then `Container.fn() · File.kt:line`. Done.
 
 ### Phase 4 — Default parameter values (≈ `e641446`, `b7ed880`)
 - Include the default expression when a call omits the argument.

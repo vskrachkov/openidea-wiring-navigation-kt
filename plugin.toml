@@ -20,3 +20,7 @@ hidden = true
 [[contributes.providers]]
 kinds = ["gutter-actions"]
 languages = ["kotlin"]
+
+[contributes.settings]
+title = "Kotlin Wiring Navigation"
+schema = "settings.schema.json"
