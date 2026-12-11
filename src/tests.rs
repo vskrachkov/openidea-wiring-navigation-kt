@@ -150,3 +150,84 @@ fn stale_declarations_and_incomplete_searches_do_not_navigate() {
     ));
     assert!(mock.opened_locations().is_empty());
 }
+
+fn anchors(src: &str) -> Vec<String> {
+    let mut plugin = Wiring::default();
+    let tree = plugin.parser.parse(src, None).unwrap();
+    factories(tree.root_node(), src)
+        .iter()
+        .flat_map(|f| f.params.iter().map(|p| format!("{}.{}", f.name, p.name)))
+        .collect()
+}
+
+fn wired(decl: &str, param: &str, call_sites: &[&str]) -> Vec<String> {
+    let mut plugin = Wiring::default();
+    let tree = plugin.parser.parse(decl, None).unwrap();
+    let (fun, slot) = factories(tree.root_node(), decl)
+        .into_iter()
+        .find_map(|f| {
+            let slot = f.params.iter().position(|p| p.name == param)?;
+            Some((f, slot))
+        })
+        .unwrap();
+    let mut targets = vec![];
+    for src in call_sites {
+        let tree = plugin.parser.parse(src, None).unwrap();
+        collect(tree.root_node(), src, "Call.kt", &fun, slot, &mut targets);
+    }
+    targets.into_iter().map(|t| t.label).collect()
+}
+
+#[test]
+fn top_level_function_parameter_is_an_anchor() {
+    assert_eq!(
+        anchors("fun Factory(input: String) = Unit"),
+        ["Factory.input"]
+    );
+}
+
+#[test]
+fn member_local_and_extension_function_parameters_are_not_anchors() {
+    let src = "class FactoryOwner {\n    fun Factory(input: String) = Unit\n}\nfun owner() {\n    fun Factory(input: String) = Unit\n}\nfun String.Factory(input: String) = Unit";
+    assert!(anchors(src).is_empty());
+}
+
+#[test]
+fn named_argument_is_wired() {
+    let src =
+        "fun Factory(input: String) = Unit\n\nfun wire() {\n    Factory(input = \"target\")\n}";
+    assert_eq!(wired(src, "input", &[src]), ["\"target\""]);
+}
+
+#[test]
+fn positional_argument_is_wired() {
+    let src = "fun Factory(input: String, output: String) = Unit\n\nfun wire() {\n    Factory(\"target\", output = \"other\")\n}";
+    assert_eq!(wired(src, "input", &[src]), ["\"target\""]);
+}
+
+#[test]
+fn overload_is_told_apart_by_named_arguments() {
+    let src = "fun Factory(input: String) = Unit\nfun Factory(other: Int) = Unit\n\nfun wire() {\n    Factory(other = 1)\n    Factory(input = \"target\")\n}";
+    assert_eq!(wired(src, "input", &[src]), ["\"target\""]);
+}
+
+#[test]
+fn imported_function_is_wired() {
+    let decl = "package factory\n\nfun Factory(input: String) = Unit";
+    let call = "package wiring\n\nimport factory.Factory\n\nfun wire() {\n    Factory(input = \"target\")\n}";
+    assert_eq!(wired(decl, "input", &[decl, call]), ["\"target\""]);
+}
+
+#[test]
+fn fully_qualified_call_is_wired() {
+    let decl = "package factory\n\nfun Factory(input: String) = Unit";
+    let call = "package wiring\n\nfun wire() {\n    factory.Factory(input = \"target\")\n}";
+    assert_eq!(wired(decl, "input", &[decl, call]), ["\"target\""]);
+}
+
+#[test]
+fn same_name_from_another_package_is_not_wired() {
+    let decl = "package factory\n\nfun Factory(input: String) = Unit";
+    let call = "package wiring\n\nimport other.Factory\n\nfun wire() {\n    Factory(input = \"elsewhere\")\n}";
+    assert!(wired(decl, "input", &[call]).is_empty());
+}
