@@ -1568,3 +1568,37 @@ fn recursive_deep_dive_keeps_the_shortest_route_to_a_function_value() {
         at("App.kt", 9, 30)
     );
 }
+
+#[test]
+fn recursive_deep_dive_hides_a_function_value_handed_over_only_in_tests() {
+    assert_eq!(
+        recursive_dive(&[
+            ("Factory.kt", "fun factory(x: Int) = x\n"),
+            (
+                "/project/src/test/kotlin/Entry.kt",
+                "fun entry(p: (Int) -> Int = ::factory) = inner(p)\n"
+            ),
+            ("Inner.kt", "fun inner(q: (Int) -> Int) = q(7)\n")
+        ]),
+        None
+    );
+}
+
+#[test]
+fn recursive_deep_dive_keeps_a_function_value_handed_over_in_tests_and_production() {
+    assert_eq!(
+        recursive_dive(&[
+            ("Factory.kt", "fun factory(x: Int) = x\n"),
+            (
+                "/project/src/integrationTest/kotlin/Entry.kt",
+                "fun entry(p: (Int) -> Int = ::factory) = inner(p)\n"
+            ),
+            (
+                "Main.kt",
+                "fun main(p: (Int) -> Int = ::factory) = inner(p)\n"
+            ),
+            ("Inner.kt", "fun inner(q: (Int) -> Int) = q(7)\n")
+        ]),
+        at("Inner.kt", 0, 31)
+    );
+}

@@ -8,7 +8,8 @@ use tree_sitter::Parser;
 
 mod kotlin;
 use kotlin::{
-    Callee, Rivals, Target, chained, collect, factories, handed_over, top_level_declarations,
+    Callee, Handoff, Rivals, Target, chained, collect, factories, handed_over,
+    top_level_declarations,
 };
 
 struct Wiring {
@@ -199,7 +200,8 @@ impl Wiring {
                 &mut |import| self.declares_function(project, import, &candidate),
             ));
         }
-        let mut visited = BTreeSet::new();
+        let root = project.root()?;
+        let mut visited = HashMap::new();
         while let Some(handoff) = handoffs.pop_front() {
             if handoff.hops >= hops {
                 continue;
@@ -229,15 +231,20 @@ impl Wiring {
             ) else {
                 continue;
             };
-            if visited.insert((inner.clone(), receiving.line, receiving.character)) {
-                targets.extend(found);
-                handoffs.extend(next);
+            let via_tests = handoff.via_tests || in_tests(&handoff.path, &root);
+            let key = (inner.clone(), receiving.line, receiving.character);
+            if visited
+                .get(&key)
+                .is_none_or(|was_via_tests| *was_via_tests && !via_tests)
+            {
+                visited.insert(key, via_tests);
+                targets.extend(found.into_iter().map(|t| Target { via_tests, ..t }));
+                handoffs.extend(next.into_iter().map(|h| Handoff { via_tests, ..h }));
             }
         }
-        let root = project.root()?;
         let mut targets = targets
             .into_iter()
-            .map(|t| (in_tests(&t.call, &root), t))
+            .map(|t| (t.via_tests || in_tests(&t.call, &root), t))
             .collect::<Vec<_>>();
         sort(&mut targets);
         let mut hidden = false;

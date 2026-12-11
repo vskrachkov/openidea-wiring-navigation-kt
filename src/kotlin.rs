@@ -156,6 +156,7 @@ pub(super) struct Target {
     pub(super) dive: Option<Callee>,
     pub(super) pass: Option<Outer>,
     pub(super) hops: usize,
+    pub(super) via_tests: bool,
     pub(super) path: String,
     pub(super) call: String,
     pub(super) pos: Position,
@@ -367,6 +368,7 @@ pub(super) struct Handoff {
     pub(super) arg: Arg,
     pub(super) path: String,
     pub(super) hops: usize,
+    pub(super) via_tests: bool,
 }
 
 fn handoffs(function: Node, name: &str, src: &str, path: &str, hops: usize) -> Vec<Handoff> {
@@ -400,6 +402,7 @@ fn handoffs(function: Node, name: &str, src: &str, path: &str, hops: usize) -> V
                 arg,
                 path: path.into(),
                 hops,
+                via_tests: false,
             });
         }
     });
@@ -424,6 +427,7 @@ fn function_value(
                 dive: callee_of(value, src, receiver),
                 pass: pass_through(value, src),
                 hops,
+                via_tests: false,
                 rivals: None,
                 path: path.into(),
                 call: path.into(),
@@ -637,6 +641,7 @@ pub(super) fn collect(
                 dive,
                 pass,
                 hops: 0,
+                via_tests: false,
                 rivals,
                 path: target,
                 call: path.into(),
