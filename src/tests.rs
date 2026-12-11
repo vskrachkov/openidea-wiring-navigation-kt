@@ -921,3 +921,52 @@ fn call_inside_a_lambda_stays_on_the_argument() {
         "{GATHER}fun wire() = run {{ Factory(input = gather()) }}\n"
     )));
 }
+
+const WIRE_FACTORY: &str = "package wire\nfun Factory(input: (String) -> String) = Unit\n";
+const IMPL_GATHER: &str = "package impl\nfun gather(): (String) -> String = { it }\n";
+
+#[test]
+fn same_package_class_wins_over_a_star_imported_function() {
+    let impl_ = "package impl\nfun Gather(): (String) -> String = { it }\n";
+    let app = "package app\nimport wire.Factory\nimport impl.*\nclass Gather : (String) -> String {\n    override fun invoke(s: String) = s\n}\nfun wire() = Factory(input = Gather())\n";
+    assert_eq!(
+        dive(&[
+            ("Factory.kt", WIRE_FACTORY),
+            ("Impl.kt", impl_),
+            ("App.kt", app)
+        ]),
+        at("App.kt", 6, 29)
+    );
+}
+
+#[test]
+fn same_package_function_wins_over_a_star_imported_one() {
+    let own = "package app\nfun gather(): (String) -> String = { it }\n";
+    let app =
+        "package app\nimport wire.Factory\nimport impl.*\nfun wire() = Factory(input = gather())\n";
+    assert_eq!(
+        dive(&[
+            ("Factory.kt", WIRE_FACTORY),
+            ("Impl.kt", IMPL_GATHER),
+            ("Own.kt", own),
+            ("App.kt", app)
+        ]),
+        at("Own.kt", 1, 4)
+    );
+}
+
+#[test]
+fn property_of_the_same_name_stays_on_the_argument() {
+    let own = "package app\nval gather: () -> ((String) -> String) = { { it } }\n";
+    let app =
+        "package app\nimport wire.Factory\nimport impl.*\nfun wire() = Factory(input = gather())\n";
+    assert_eq!(
+        dive(&[
+            ("Factory.kt", WIRE_FACTORY),
+            ("Impl.kt", IMPL_GATHER),
+            ("Own.kt", own),
+            ("App.kt", app)
+        ]),
+        at("App.kt", 3, 29)
+    );
+}

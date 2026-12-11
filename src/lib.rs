@@ -7,7 +7,7 @@ use std::collections::{BTreeSet, HashMap};
 use tree_sitter::Parser;
 
 mod kotlin;
-use kotlin::{Callee, Rivals, Target, collect, factories, top_level_functions};
+use kotlin::{Callee, Rivals, Target, collect, factories, top_level_declarations};
 
 struct Wiring {
     parser: Parser,
@@ -51,32 +51,40 @@ impl LanguageFeatures for Wiring {
 type Place = (String, u32, u32);
 
 impl Wiring {
-    /// The single project top-level function a callee names, if exactly one declaration matches.
+    /// The project top-level function a callee names, when the first lookup tier that finds a
+    /// declaration finds exactly that one function.
     fn implementation(&mut self, project: &Project, callee: &Callee) -> Option<Place> {
-        let mut found = BTreeSet::new();
         let names = callee
-            .declared
+            .tiers
             .iter()
+            .flatten()
             .map(|(_, name)| name.as_str())
             .collect::<BTreeSet<_>>();
+        let mut found = BTreeSet::new();
         for name in names {
             for path in candidate_paths(project, name).ok()? {
                 let src = project.read_file(&path).ok()?;
                 let tree = self.parser.parse(&src, None)?;
-                for (package, fun, pos) in top_level_functions(tree.root_node(), &src) {
-                    if callee
-                        .declared
-                        .iter()
-                        .any(|(p, n)| p == package && n == fun)
-                    {
-                        found.insert((path.clone(), pos.line, pos.character));
-                    }
+                for (package, name, pos, function) in top_level_declarations(tree.root_node(), &src)
+                {
+                    found.insert((
+                        package.to_owned(),
+                        name.to_owned(),
+                        (path.clone(), pos.line, pos.character),
+                        function,
+                    ));
                 }
             }
         }
-        let mut found = found.into_iter();
-        let place = found.next()?;
-        found.next().is_none().then_some(place)
+        for tier in &callee.tiers {
+            let mut matching = found.iter().filter(|(package, name, _, _)| {
+                tier.iter().any(|(p, n)| p == package && n == name)
+            });
+            if let Some((_, _, place, function)) = matching.next() {
+                return (*function && matching.next().is_none()).then(|| place.clone());
+            }
+        }
+        None
     }
 
     /// The function every target leads to, when they all lead to the same one.

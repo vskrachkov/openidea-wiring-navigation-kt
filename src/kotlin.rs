@@ -372,10 +372,10 @@ fn imports<'a>(root: Node, src: &'a str) -> Vec<Import<'a>> {
 }
 
 /// A top-level function an argument calls or references, named by the packages and names it may
-/// be declared under as seen from the argument's file.
+/// be declared under as seen from the argument's file, in the order Kotlin looks them up.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Callee {
-    pub(super) declared: Vec<(String, String)>,
+    pub(super) tiers: Vec<Vec<(String, String)>>,
 }
 
 const MAX_UNWRAP: usize = 8;
@@ -439,7 +439,7 @@ fn named(plain: bool, ident: Node, src: &str) -> Option<Callee> {
         root = parent;
     }
     let imports = imports(root, src);
-    let mut declared = imports
+    let explicit = imports
         .iter()
         .filter(|i| !i.star && i.alias == name)
         .map(|i| {
@@ -447,16 +447,19 @@ fn named(plain: bool, ident: Node, src: &str) -> Option<Callee> {
             (package.to_owned(), name.to_owned())
         })
         .collect::<Vec<_>>();
-    if declared.is_empty() {
-        declared.push((package(root, src).to_owned(), name.to_owned()));
-        declared.extend(
+    let tiers = if explicit.is_empty() {
+        vec![
+            vec![(package(root, src).to_owned(), name.to_owned())],
             imports
                 .iter()
                 .filter(|i| i.star)
-                .map(|i| (i.path.to_owned(), name.to_owned())),
-        );
-    }
-    Some(Callee { declared })
+                .map(|i| (i.path.to_owned(), name.to_owned()))
+                .collect(),
+        ]
+    } else {
+        vec![explicit]
+    };
+    Some(Callee { tiers })
 }
 
 /// The initializer of the `val` an identifier reads, when it is declared in an enclosing scope of
@@ -594,19 +597,33 @@ fn bindings(scope: Node) -> Vec<(Node, Binding)> {
     out
 }
 
-/// The name positions of the top-level functions in a file, by package and name; extension
-/// functions are left out since a call without a receiver cannot reach them.
-pub(super) fn top_level_functions<'a>(
+/// The name positions of the top-level declarations in a file, by package and name, telling
+/// functions from the rest; extensions are left out since a call without a receiver cannot reach
+/// them.
+pub(super) fn top_level_declarations<'a>(
     root: Node,
     src: &'a str,
-) -> Vec<(&'a str, &'a str, Position)> {
+) -> Vec<(&'a str, &'a str, Position, bool)> {
     let package = package(root, src);
     root.named_children(&mut root.walk())
-        .filter(|n| {
-            n.kind() == "function_declaration"
-                && !n.children(&mut n.walk()).any(|n| n.kind() == ".")
+        .filter(|n| !n.children(&mut n.walk()).any(|n| n.kind() == "."))
+        .filter_map(|n| {
+            let name = match n.kind() {
+                "function_declaration" | "class_declaration" | "object_declaration" => {
+                    n.child_by_field_name("name")
+                }
+                "type_alias" => child(n, "identifier"),
+                "property_declaration" => {
+                    child(n, "variable_declaration").and_then(|v| child(v, "identifier"))
+                }
+                _ => None,
+            }?;
+            Some((
+                package,
+                text(name, src),
+                start(name, src),
+                n.kind() == "function_declaration",
+            ))
         })
-        .filter_map(|n| n.child_by_field_name("name"))
-        .map(|name| (package, text(name, src), start(name, src)))
         .collect()
 }
