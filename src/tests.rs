@@ -223,6 +223,28 @@ fn call_with_trailing_lambda_is_wired_once() {
 }
 
 #[test]
+fn local_declaration_named_like_the_factory_is_not_wired() {
+    let decl = "fun Factory(x: Int) = x";
+    assert!(
+        wired(
+            decl,
+            "x",
+            &["fun run(Factory: (Int) -> Unit) = Factory(42)"]
+        )
+        .is_empty()
+    );
+    assert!(
+        wired(
+            decl,
+            "x",
+            &["class W {\n    fun Factory(x: Int) = x\n    fun run() = Factory(42)\n}"]
+        )
+        .is_empty()
+    );
+    assert_eq!(wired(decl, "x", &["fun run() = Factory(42)"]), ["42"]);
+}
+
+#[test]
 fn positional_argument_is_wired() {
     let src = "fun Factory(input: String, output: String) = Unit\n\nfun wire() {\n    Factory(\"target\", output = \"other\")\n}";
     assert_eq!(wired(src, "input", &[src]), ["\"target\""]);

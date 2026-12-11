@@ -282,7 +282,9 @@ pub(super) fn collect(
         if node.kind() == "call_expression"
             && !takes_trailing_lambda(node)
             && let Some(callee) = head(node).named_child(0)
-            && (callee.kind() == "identifier" && names.contains(text(callee, src))
+            && (callee.kind() == "identifier"
+                && names.contains(text(callee, src))
+                && !shadowed(callee, src)
                 || callee.kind() == "navigation_expression" && text(callee, src) == full)
             && let Some(bound) = bind(node, src, fun)
             && let Some((target, pos, label, container, dive)) =
@@ -423,19 +425,26 @@ fn implicit_receiver(node: Node) -> bool {
     })
 }
 
+fn shadowed(ident: Node, src: &str) -> bool {
+    let name = text(ident, src);
+    std::iter::successors(ident.parent(), |n| n.parent()).any(|scope| {
+        let top = scope.kind() == "source_file";
+        bindings(scope).iter().any(|(id, binding)| {
+            text(*id, src) == name && !(top && matches!(binding, Binding::Function))
+        })
+    })
+}
+
 fn named(plain: bool, ident: Node, src: &str) -> Option<Callee> {
     if !plain || ident.kind() != "identifier" {
         return None;
     }
     let name = text(ident, src);
+    if shadowed(ident, src) {
+        return None;
+    }
     let mut root = ident;
     while let Some(parent) = root.parent() {
-        let top = parent.kind() == "source_file";
-        if bindings(parent).iter().any(|(id, binding)| {
-            text(*id, src) == name && !(top && matches!(binding, Binding::Function))
-        }) {
-            return None;
-        }
         root = parent;
     }
     let imports = imports(root, src);
