@@ -1455,3 +1455,21 @@ fn recursive_deep_dive_shares_the_depth_limit_between_a_passed_along_function_va
         at("App.kt", 12, 4)
     );
 }
+
+#[test]
+fn implicit_lambda_parameter_shadows_a_function_named_it() {
+    let app = "fun it() = 99\nfun runIt(fs: List<() -> Int>) = fs.map { factory(it()) }";
+    assert_eq!(
+        dive(&[("Factory.kt", "fun factory(x: Int) = x\n"), ("App.kt", app)]),
+        at("App.kt", 1, 50)
+    );
+}
+
+#[test]
+fn implicit_lambda_parameter_shadows_a_val_named_it() {
+    let app = "fun gather(value: String): String = value\nval it = ::gather\nfun wire(inputs: List<(String) -> String>) = inputs.map { Factory(input = it) }";
+    assert_eq!(
+        dive(&[("Factory.kt", DIVE_FACTORY), ("App.kt", app)]),
+        at("App.kt", 2, 74)
+    );
+}

@@ -279,9 +279,10 @@ fn reaches(ident: Node, function: Node, name: &str, src: &str) -> bool {
     !std::iter::successors(ident.parent(), |n| n.parent())
         .take_while(|n| n.id() != function.id())
         .any(|scope| {
-            bindings(scope)
-                .iter()
-                .any(|(id, _)| unquoted(*id, src) == name)
+            declares_it(scope, name)
+                || bindings(scope)
+                    .iter()
+                    .any(|(id, _)| unquoted(*id, src) == name)
         })
 }
 
@@ -694,13 +695,19 @@ fn implicit_receiver(node: Node) -> bool {
     })
 }
 
+/// Whether a scope is a lambda without a parameter list, which may bind `it`.
+fn declares_it(scope: Node, name: &str) -> bool {
+    name == "it" && scope.kind() == "lambda_literal" && child(scope, "lambda_parameters").is_none()
+}
+
 fn shadowed(ident: Node, src: &str) -> bool {
     let name = unquoted(ident, src);
     std::iter::successors(ident.parent(), |n| n.parent()).any(|scope| {
         let top = scope.kind() == "source_file";
-        bindings(scope).iter().any(|(id, binding)| {
-            unquoted(*id, src) == name && !(top && matches!(binding, Binding::Function))
-        })
+        declares_it(scope, name)
+            || bindings(scope).iter().any(|(id, binding)| {
+                unquoted(*id, src) == name && !(top && matches!(binding, Binding::Function))
+            })
     })
 }
 
@@ -774,6 +781,9 @@ fn binding_of<'t>(ident: Node<'t>, src: &str) -> Option<(Node<'t>, Node<'t>, Bin
     let name = unquoted(ident, src);
     let mut node = ident;
     while let Some(parent) = node.parent() {
+        if declares_it(parent, name) {
+            return Some((parent, parent, Binding::Value(None)));
+        }
         let ordered = matches!(parent.kind(), "block" | "lambda_literal");
         let found = bindings(parent)
             .into_iter()
