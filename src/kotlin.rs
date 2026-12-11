@@ -154,7 +154,6 @@ pub(super) fn collect(
     };
     let mut names = BTreeSet::new();
     let mut visible = package(root, src) == fun.package;
-    let mut shadowed = false;
     for import in root
         .named_children(&mut root.walk())
         .filter(|n| n.kind() == "import")
@@ -172,11 +171,9 @@ pub(super) fn collect(
             .unwrap_or_else(|| q.rsplit('.').next().unwrap_or(q));
         if q == full {
             names.insert(short);
-        } else if short == fun.name {
-            shadowed = true;
         }
     }
-    if visible && !shadowed {
+    if visible {
         names.insert(fun.name);
     }
     // Walk iteratively so nested expressions do not consume the Wasm stack.

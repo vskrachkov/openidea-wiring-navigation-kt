@@ -231,3 +231,9 @@ fn same_name_from_another_package_is_not_wired() {
     let call = "package wiring\n\nimport other.Factory\n\nfun wire() {\n    Factory(input = \"elsewhere\")\n}";
     assert!(wired(decl, "input", &[call]).is_empty());
 }
+
+#[test]
+fn type_imported_under_the_factory_name_does_not_hide_calls() {
+    let src = "package steps\n\nimport domain.StoreStep\n\nfun StoreStep(db: Database) = StoreStep(\n    store = Insert(db)\n)\n\nfun StoreStep(store: suspend (Envelope) -> Long?): StoreStep = { store(it) }\n";
+    assert_eq!(wired(src, "store", &[src]), ["Insert(db)"]);
+}
