@@ -16,72 +16,67 @@ gRPC/proto navigation is out of scope.
   gutter markers → definitions across the project, with a chooser for several targets and no plugin call on click.
   `[[contributes.markerIcons]]` (API 1.3) brands our markers with our own icon and tooltip.
 
-## Core design (to be validated in Phase 0)
+## Phase 0 results on OpenIDEA 0.1.59
 
-For a top-level function `pkg.Fn(a, b)` and a call site `Fn(x, b = y)`:
+The linked plugin indexes a small Kotlin fixture in `fixtures/spike`. Its five factory names are fixed so that each exercises a specific host rule. Opening `factory/src/main/kotlin/Factory.kt` in the fixture gives these gutter actions.
 
-| Document | Publishes |
+| Factory | Observed in the installed IDE |
 |---|---|
-| declaring file | `marker` on parameter `a` with key `wire#pkg.Fn#a#`; `alias` `wire#pkg.Fn#a#` → `wire#pkg.Fn#0#` (name → position) |
-| call-site file | `definition` on `x` with key `wire#pkg.Fn#0#`; `definition` on `y` with key `wire#pkg.Fn#b#` |
+| `direct` | Opens the argument in `Application.kt`, line 3, column 19. |
+| `choose` | Opens the native chooser with both calls in `Wiring.kt`, lines 4 and 5. |
+| `chained` | Follows two aliases published in the call-site file and opens `Application.kt`, line 5, column 25. |
+| `modular` | Opens only `Wiring.kt`, line 3. The application module also wires this parameter. |
+| `mixed` | Opens only the named argument on line 6 of `Application.kt`. A direct definition for the marker key hides the positional target reached through an alias. |
 
-- Callee FQN resolved syntactically: explicit imports, then same package, then the FQN written at the call.
-  Star imports and unresolved names fall back to a simple-name key (open question).
-- Deep-dive: instead of a definition on the argument, the call-site file publishes an alias
-  `wire#pkg.Fn#a#` → `impl#pkg.GatherX#`, and the implementation's file defines `impl#pkg.GatherX#`.
-- Test filtering: test call sites (path under a test source root) publish under `wiretest#…`; the declaring file adds a
-  `wire#…` → `wiretest#…` alias only when "Show test targets" is on.
+The original `wire#pkg.Fn#a#` alias scheme also assumed an arbitrary prefix match. The 0.1.59 resolver splits a key at its first `#` and looks up only that prefix. It expands aliases only if the current key has no direct definitions.
 
-## Known regressions vs the IntelliJ plugin (accepted unless a spike finds a way)
+**Decision.** Use tree-sitter for Kotlin syntax. For the production navigation path, prototype an explicit gutter action that resolves candidates across all modules. The document indexer alone fails the multi-module acceptance case. The next acceptance check is one chooser containing both calls to `modular` and another containing both calls to `mixed`. Check for unsaved editor changes and measure project-scan latency before committing to the scan strategy.
 
-- No semantic overload resolution: overloads only get arity / named-argument matching.
-- Popup grouping, concise labels, test-row highlighting and the custom renderer are gone, because the host's chooser is used.
-- Default-value targets can't know whether some call omits the argument, so they are shown always or never.
-- Markers update only when indexing catches up, not on every keystroke.
-- Host rule: "when a key has definitions in the same detected module, other modules' definitions are left out".
-  This may hide wirings in other modules. Must be checked.
+## Building the spike
 
-## Phases (roadmap from the IntelliJ plugin's history)
+The plugin pins the SDK to OpenIDEA v0.1.59. The Kotlin grammar is `tree-sitter-kotlin-ng` 1.1.0 with tree-sitter 0.25.10, the same pair used by this OpenIDEA release. Building the C grammar requires the WASI SDK. The project toolchain file supplies the Rust target. On the development machine:
 
-### Phase 0 — Spike (go/no-go)
-1. Install the `wasm32-wasip2` target and `openidea-plugin` CLI; scaffold from the quickstart; `openidea-plugin link`.
-2. Minimal indexer on `.kt` with hard-coded keys: verify marker → definition navigation, the multi-target chooser,
-   **aliases from another document**, alias chains, and the same-module rule.
-3. Pick the Kotlin parser: `tree-sitter-kotlin` compiled to `wasm32-wasip2` (needs wasi-sdk clang), or a small
-   hand-written lexer + call/declaration parser. Measure size and time per file.
+```sh
+cargo test --locked
+WASI_SDK_PATH="$HOME/.local/opt/wasi-sdk-34" openidea-plugin build
+openidea-plugin link
+```
 
-Exit criteria: aliases work across documents and module preference doesn't break multi-app wiring. If not, fall back to
-`gutter-actions` + a command that scans the project (5 s budget, own picker).
+The release component grew from 165,325 to 3,748,460 bytes when the grammar was included. The fixture tests cover the generated keys and UTF-16 argument coordinates for a multiline call after an astral character.
+
+The v0.1.59 plugin host loaded the compiled tree-sitter component and returned the same five target lists shown above. In one debug-host run, indexing took 6.04 ms for the first fixture file and 0.25 ms and 0.16 ms for the next two. These timings include host overhead and cover only the small fixture files.
+
+## Roadmap from the IntelliJ plugin's history
 
 ### Phase 1 — Core wiring navigation (≈ `3a044f0`)
 - Parse top-level `fun` declarations (package, parameters, defaults) and call expressions (named/positional args, imports).
-- Publish markers, definitions and aliases. Use positional arguments (`78eee98`), imported calls (`8bea8f5`),
+- Resolve and display all call-site targets through the gutter action. Use positional arguments (`78eee98`), imported calls (`8bea8f5`),
   fully qualified calls (`9bb6aad`), overloads by arity (`1f95737`, weakened).
 - Unit tests against `MockHost` and pure parser tests, ported from `FactoryParameterLineMarkerProviderTest.kt` scenarios.
 
 ### Phase 2 — Gutter icon & tooltip (≈ `47776e0`, `3c7f3db`)
-- `markerIcons` with the `circuitJunction` SVGs from the IntelliJ plugin, keyed on `wire#`.
+- Use the original `circuitJunction` SVGs for the gutter action.
 
 ### Phase 3 — Test-source filtering & settings (≈ `c312ed2`, `98b88bd`, `ee4f4e4`, `0476da0`)
 - `contributes.settings` page: "Show only production targets" (default on).
-- Classify by call-site path. Re-index on setting change.
+- Classify by call-site path. Apply the current setting when collecting targets.
 
 ### Phase 4 — Default parameter values (≈ `e641446`, `b7ed880`)
-- Default expression as a target, within the limits above.
+- Include the default expression when a call omits the argument.
 
 ### Phase 5 — Deep-dive (≈ `8fd75ee`, `fa683ab`, `c20842a`, `664a826`, `082a9be`, `5e3740c`)
 - Single top-level call, `::ref`, single-call lambda, `val` initializer. Project sources only.
-  Shared-implementation collapse comes naturally from aliases pointing at one `impl#` key.
+  Collapse targets when every visible call reaches the same implementation.
 
 ### Phase 6 — Function values (≈ `5e54d5a`, `4b9a525`)
 - `p: (A) -> B = ::fn` → `fn`'s parameters navigate to `p(...)` / `p.invoke(...)` arguments.
 
 ### Phase 7 — Recursive deep-dive (≈ `e5fa299` … `b731601`, `5248f93`, `7c962a9`)
-- Alias chains through factory chains / pass-through / function values. Depth limited by the host's alias depth;
+- Follow factory chains, pass-through parameters and function values with a depth bound and cycle detection;
   setting "Recursive deep dive".
 
 ### Phase 8 — Packaging & release (≈ `857f146`, `5c6dfe3`)
-- `openidea-plugin build` → `.oiplugin`; GitHub Actions release asset; optional listing in `l0ng-ai/openidea-plugins`.
+- `openidea-plugin build` followed by `openidea-plugin pack` → `.oiplugin`; GitHub Actions release asset; optional listing in `l0ng-ai/openidea-plugins`.
 
 ### Dropped
 - gRPC/proto navigation, IntelliJ settings configurable, popup renderer/grouping/labels, K2 Analysis API caching.

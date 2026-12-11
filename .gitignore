@@ -3,3 +3,4 @@
 .openidea/
 .idea/
 .gradle/
+build/
