@@ -35,7 +35,7 @@ impl LanguageFeatures for Wiring {
                 actions.push(GutterAction {
                     line: pos.line,
                     icon: Some("navigate".into()),
-                    tooltip: format!("Find wired arguments for {}.{}", fun.name, p.name),
+                    tooltip: "Navigate to factory wiring argument".into(),
                     command: "navigate".into(),
                     argument: Some(
                         serde_json::json!([doc.path, pos.line, pos.character, fun.name, p.name])

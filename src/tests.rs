@@ -46,6 +46,11 @@ fn gutter_click_collects_both_modules_and_both_argument_forms() {
     let mut plugin = Wiring::default();
     let actions = plugin.gutter_actions(&doc(FACTORY));
     assert_eq!(actions.len(), 5);
+    assert!(
+        actions
+            .iter()
+            .all(|a| a.tooltip == "Navigate to factory wiring argument")
+    );
     for (index, targets) in [
         (
             3,
@@ -280,7 +285,12 @@ fn navigate_from(mock: &MockHost, param: &str) {
     let action = plugin
         .gutter_actions(&doc)
         .into_iter()
-        .find(|a| a.tooltip.ends_with(&format!("Step.{param}")))
+        .find(|a| {
+            a.argument
+                .as_deref()
+                .unwrap()
+                .ends_with(&format!("\"{param}\"]"))
+        })
         .unwrap();
     plugin
         .run_command(

@@ -69,8 +69,8 @@ The v0.1.59 plugin host loaded the compiled tree-sitter component and returned t
   fully qualified calls (`9bb6aad`), overloads by arity (`1f95737`, weakened).
 - Unit tests against `MockHost` and pure parser tests, ported from `FactoryParameterLineMarkerProviderTest.kt` scenarios.
 
-### Phase 2 — Gutter icon & tooltip (≈ `47776e0`, `3c7f3db`)
-- Use the original `circuitJunction` SVGs for the gutter action.
+### Phase 2 — Tooltip (≈ `3a044f0`)
+- The gutter action's tooltip is the IntelliJ text, "Navigate to factory wiring argument". A custom gutter icon is not needed; the host's `navigate` glyph stays.
 
 ### Phase 3 — Test-source filtering & settings (≈ `c312ed2`, `98b88bd`, `ee4f4e4`, `0476da0`)
 - `contributes.settings` page: "Show only production targets" (default on).
