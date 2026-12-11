@@ -82,8 +82,10 @@ The v0.1.59 plugin host loaded the compiled tree-sitter component and returned t
 - Include the default expression when a call omits the argument. Done: it is listed once, classified by the omitting call sites (production wins), and its row reads `Factory() · Factory.kt:line`.
 
 ### Phase 5 — Deep-dive (≈ `8fd75ee`, `fa683ab`, `c20842a`, `664a826`, `082a9be`, `5e3740c`)
-- Single top-level call, `::ref`, single-call lambda, `val` initializer. Project sources only.
-  Collapse targets when every visible call reaches the same implementation.
+- Done. A call, `::ref`, single-call lambda or same-file `val` initializer leading to one project
+  top-level function opens that function when every visible target reaches it. Resolution is
+  syntactic: explicit imports, then the call's package and star imports; member and local functions
+  and parameters shadow. Several same-named declarations (overloads) skip the deep-dive.
 
 ### Phase 6 — Function values (≈ `5e54d5a`, `4b9a525`)
 - `p: (A) -> B = ::fn` → `fn`'s parameters navigate to `p(...)` / `p.invoke(...)` arguments.

@@ -3,11 +3,11 @@ use openidea_plugin::{
     Error, Invocation, NotificationLevel, PickItem, Plugin, Position, Project, TextQuery, host,
     register_plugin,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use tree_sitter::Parser;
 
 mod kotlin;
-use kotlin::{Rivals, Target, collect, factories};
+use kotlin::{Callee, Rivals, Target, collect, factories, top_level_functions};
 
 struct Wiring {
     parser: Parser,
@@ -45,6 +45,63 @@ impl LanguageFeatures for Wiring {
             }
         }
         actions
+    }
+}
+
+type Place = (String, u32, u32);
+
+impl Wiring {
+    /// The single project top-level function a callee names, if exactly one declaration matches.
+    fn implementation(&mut self, project: &Project, callee: &Callee) -> Option<Place> {
+        let mut found = BTreeSet::new();
+        let names = callee
+            .declared
+            .iter()
+            .map(|(_, name)| name.as_str())
+            .collect::<BTreeSet<_>>();
+        for name in names {
+            for path in candidate_paths(project, name).ok()? {
+                let src = project.read_file(&path).ok()?;
+                let tree = self.parser.parse(&src, None)?;
+                for (package, fun, pos) in top_level_functions(tree.root_node(), &src) {
+                    if callee
+                        .declared
+                        .iter()
+                        .any(|(p, n)| p == package && n == fun)
+                    {
+                        found.insert((path.clone(), pos.line, pos.character));
+                    }
+                }
+            }
+        }
+        let mut found = found.into_iter();
+        let place = found.next()?;
+        found.next().is_none().then_some(place)
+    }
+
+    /// The function every target leads to, when they all lead to the same one.
+    fn shared_implementation(
+        &mut self,
+        project: &Project,
+        targets: &[(bool, Target)],
+    ) -> Option<Place> {
+        let mut resolved: HashMap<&Callee, Option<Place>> = HashMap::new();
+        let mut shared = None;
+        for (_, target) in targets {
+            let callee = target.dive.as_ref()?;
+            let place = match resolved.get(callee) {
+                Some(place) => place.clone(),
+                None => {
+                    let place = self.implementation(project, callee);
+                    resolved.insert(callee, place.clone());
+                    place
+                }
+            }?;
+            if *shared.get_or_insert_with(|| place.clone()) != place {
+                return None;
+            }
+        }
+        shared
     }
 }
 
@@ -291,6 +348,10 @@ impl Plugin for Wiring {
         targets.retain(|(_, t)| t.rivals.as_ref().is_none_or(|r| r.fits(&project, &t.call)));
         let mut seen = BTreeSet::new();
         targets.retain(|(_, t)| seen.insert((t.path.clone(), t.pos.line, t.pos.character)));
+        if let Some((path, line, character)) = self.shared_implementation(&project, &targets) {
+            host::open_location(&path, line, character)?;
+            return Ok(None);
+        }
         let title = format!("Wired arguments for {name}.{param}");
         let target = match targets.as_slice() {
             [] => {

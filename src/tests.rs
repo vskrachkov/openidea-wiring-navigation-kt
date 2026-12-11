@@ -604,3 +604,177 @@ fn default_value_is_listed_once_alongside_explicit_wirings() {
             .is_err()
     );
 }
+
+fn dive(files: &[(&str, &str)]) -> Option<(String, u32, u32)> {
+    let mock = MockHost::install();
+    let files = files
+        .iter()
+        .map(|(path, src)| (format!("/project/src/main/kotlin/{path}"), src.to_string()))
+        .collect::<Vec<_>>();
+    for (path, src) in &files {
+        mock.add_file(path, src);
+    }
+    let (decl_path, decl) = files[0].clone();
+    mock.on_search(move |query, _| {
+        Ok(TextSearch {
+            matches: files
+                .iter()
+                .filter(|(_, src)| src.contains(&query.pattern))
+                .map(|(path, _)| TextMatch {
+                    location: Location {
+                        path: path.clone(),
+                        range: Range::new(Position::new(0, 0), Position::new(0, 0)),
+                    },
+                    line: String::new(),
+                })
+                .collect(),
+            limit_hit: false,
+        })
+    });
+    let mut plugin = Wiring::default();
+    let action = plugin
+        .gutter_actions(&Document {
+            path: decl_path,
+            language: "kotlin".into(),
+            version: 1,
+            text: decl,
+        })
+        .remove(0);
+    mock.answer_next_prompt(Some(&["0"]));
+    plugin
+        .run_command("navigate", &mock.invocation(), action.argument.as_deref())
+        .unwrap();
+    mock.opened_locations().pop()
+}
+
+fn at(file: &str, line: u32, character: u32) -> Option<(String, u32, u32)> {
+    Some((format!("/project/src/main/kotlin/{file}"), line, character))
+}
+
+const DIVE_FACTORY: &str = "fun Factory(input: (String) -> String) = Unit\n";
+
+#[test]
+fn single_call_argument_opens_the_called_function() {
+    let app = "fun GatherInput(dependency: String): (String) -> String = { it }\n\nfun wire() {\n    Factory(input = GatherInput(\"dependency\"))\n}";
+    assert_eq!(
+        dive(&[("Factory.kt", DIVE_FACTORY), ("App.kt", app)]),
+        at("App.kt", 0, 4)
+    );
+}
+
+#[test]
+fn val_initializer_is_followed_to_the_called_function() {
+    let app = "fun saveEventImpl(database: String): (String) -> String = { it }\n\nfun wire() {\n    val saveEvent = saveEventImpl(\"database\")\n    Factory(input = saveEvent)\n}";
+    assert_eq!(
+        dive(&[("Factory.kt", DIVE_FACTORY), ("App.kt", app)]),
+        at("App.kt", 0, 4)
+    );
+}
+
+#[test]
+fn callable_reference_opens_the_referenced_function() {
+    let app = "fun gatherInput(value: String): String = value\n\nfun wire() {\n    Factory(input = ::gatherInput)\n}";
+    assert_eq!(
+        dive(&[("Factory.kt", DIVE_FACTORY), ("App.kt", app)]),
+        at("App.kt", 0, 4)
+    );
+}
+
+#[test]
+fn single_call_lambda_opens_the_called_function() {
+    let app = "fun gatherInput(value: String, prefix: String): String = prefix + value\n\nfun wire() {\n    Factory(input = { gatherInput(it, \"prefix\") })\n}";
+    assert_eq!(
+        dive(&[("Factory.kt", DIVE_FACTORY), ("App.kt", app)]),
+        at("App.kt", 0, 4)
+    );
+}
+
+#[test]
+fn lambda_doing_more_than_one_call_stays_on_the_argument() {
+    let app = "fun gatherInput(value: String): String = value\n\nfun wire() {\n    Factory(input = { value -> gatherInput(value).trim() })\n}";
+    assert_eq!(
+        dive(&[("Factory.kt", DIVE_FACTORY), ("App.kt", app)]),
+        at("App.kt", 3, 20)
+    );
+}
+
+#[test]
+fn library_call_stays_on_the_argument() {
+    let factory = "fun Factory(input: List<String>) = Unit\n";
+    let app = "fun wire() {\n    Factory(input = listOf(\"value\"))\n}";
+    assert_eq!(
+        dive(&[("Factory.kt", factory), ("App.kt", app)]),
+        at("App.kt", 1, 20)
+    );
+}
+
+#[test]
+fn calls_reaching_the_same_function_collapse_to_it() {
+    let impl_ = "fun GatherInput(dependency: String): (String) -> String = { it }\n";
+    let first = "fun firstApp() {\n    Factory(input = GatherInput(\"first\"))\n}";
+    let second = "fun secondApp() {\n    val gatherInput = GatherInput(\"second\")\n    Factory(input = gatherInput)\n}";
+    assert_eq!(
+        dive(&[
+            ("Factory.kt", DIVE_FACTORY),
+            ("Impl.kt", impl_),
+            ("First.kt", first),
+            ("Second.kt", second),
+        ]),
+        at("Impl.kt", 0, 4)
+    );
+}
+
+#[test]
+fn calls_reaching_different_functions_are_listed() {
+    let app = "fun one(): (String) -> String = { it }\nfun two(): (String) -> String = { it }\n\nfun wire() {\n    Factory(input = one())\n    Factory(input = two())\n}";
+    assert_eq!(
+        dive(&[("Factory.kt", DIVE_FACTORY), ("App.kt", app)]),
+        at("App.kt", 4, 20)
+    );
+}
+
+#[test]
+fn imported_function_wins_over_a_same_named_one_elsewhere() {
+    let factory = "package wire\nfun Factory(input: (String) -> String) = Unit\n";
+    let picked = "package impl\nfun gather(): (String) -> String = { it }\n";
+    let other = "package other\nfun gather(): (String) -> String = { it }\n";
+    let app =
+        "import wire.Factory\nimport impl.gather\n\nfun wire() {\n    Factory(input = gather())\n}";
+    assert_eq!(
+        dive(&[
+            ("Factory.kt", factory),
+            ("Picked.kt", picked),
+            ("Other.kt", other),
+            ("App.kt", app),
+        ]),
+        at("Picked.kt", 1, 4)
+    );
+}
+
+#[test]
+fn member_function_shadows_a_top_level_one() {
+    let app = "fun gather(): (String) -> String = { it }\n\nclass Wiring {\n    fun gather(): (String) -> String = { it }\n    fun wire() = Factory(input = gather())\n}";
+    assert_eq!(
+        dive(&[("Factory.kt", DIVE_FACTORY), ("App.kt", app)]),
+        at("App.kt", 4, 33)
+    );
+}
+
+#[test]
+fn parameter_shadows_a_val_of_the_same_name() {
+    let app = "fun gather(): (String) -> String = { it }\nval input = gather()\n\nfun wire(input: (String) -> String) {\n    Factory(input = input)\n}";
+    assert_eq!(
+        dive(&[("Factory.kt", DIVE_FACTORY), ("App.kt", app)]),
+        at("App.kt", 4, 20)
+    );
+}
+
+#[test]
+fn default_reference_opens_the_referenced_function() {
+    let factory = "fun Factory(input: (String) -> String = ::gatherInput) = Unit\n\nfun gatherInput(value: String): String = value\n";
+    let app = "fun wire() {\n    Factory()\n}";
+    assert_eq!(
+        dive(&[("Factory.kt", factory), ("App.kt", app)]),
+        at("Factory.kt", 2, 4)
+    );
+}

@@ -42,7 +42,7 @@ fn package<'a>(root: Node, src: &'a str) -> &'a str {
 pub(super) struct Parameter<'a> {
     pub(super) name: &'a str,
     pub(super) position: Position,
-    default: Option<(Position, &'a str)>,
+    default: Option<(Position, &'a str, Option<Callee>)>,
     type_text: &'a str,
 }
 pub(super) struct Factory<'a> {
@@ -92,7 +92,7 @@ pub(super) fn factories<'a>(root: Node, src: &'a str, path: &'a str) -> Vec<Fact
                 loop {
                     n = n.next_sibling()?;
                     if !n.is_extra() {
-                        return Some((start(n, src), text(n, src)));
+                        return Some((start(n, src), text(n, src), callee_of(n, src)));
                     }
                 }
             });
@@ -121,6 +121,7 @@ pub(super) fn factories<'a>(root: Node, src: &'a str, path: &'a str) -> Vec<Fact
 }
 
 pub(super) struct Target {
+    pub(super) dive: Option<Callee>,
     pub(super) path: String,
     pub(super) call: String,
     pub(super) pos: Position,
@@ -248,23 +249,11 @@ pub(super) fn collect(
     };
     let mut names = BTreeSet::new();
     let mut visible = package(root, src) == fun.package;
-    for import in root
-        .named_children(&mut root.walk())
-        .filter(|n| n.kind() == "import")
-    {
-        let Some(q) = child(import, "qualified_identifier") else {
-            continue;
-        };
-        let q = text(q, src);
-        if import.children(&mut import.walk()).any(|n| n.kind() == "*") {
-            visible |= q == fun.package;
-            continue;
-        }
-        let short = child(import, "identifier")
-            .map(|n| text(n, src))
-            .unwrap_or_else(|| q.rsplit('.').next().unwrap_or(q));
-        if q == full {
-            names.insert(short);
+    for import in imports(root, src) {
+        if import.star {
+            visible |= import.path == fun.package;
+        } else if import.path == full {
+            names.insert(import.alias);
         }
     }
     if visible {
@@ -279,20 +268,22 @@ pub(super) fn collect(
             && (callee.kind() == "identifier" && names.contains(text(callee, src))
                 || callee.kind() == "navigation_expression" && text(callee, src) == full)
             && let Some(bound) = bind(node, src, fun)
-            && let Some((target, pos, label, container)) =
+            && let Some((target, pos, label, container, dive)) =
                 match bound.iter().find(|(i, _)| *i == slot) {
                     Some(&(_, value)) => Some((
                         path.to_owned(),
                         start(value, src),
                         concise(text(value, src)),
                         container(value, src, path),
+                        callee_of(value, src),
                     )),
-                    None => fun.params[slot].default.map(|(pos, value)| {
+                    None => fun.params[slot].default.as_ref().map(|(pos, value, dive)| {
                         (
                             fun.path.to_owned(),
-                            pos,
+                            *pos,
                             concise(value),
                             format!("{}()", fun.name),
+                            dive.clone(),
                         )
                     }),
                 }
@@ -321,6 +312,7 @@ pub(super) fn collect(
                 others,
             });
             out.push(Target {
+                dive,
                 rivals,
                 path: target,
                 call: path.into(),
@@ -338,4 +330,189 @@ pub(super) fn collect(
             }
         }
     }
+}
+
+struct Import<'a> {
+    path: &'a str,
+    alias: &'a str,
+    star: bool,
+}
+
+fn imports<'a>(root: Node, src: &'a str) -> Vec<Import<'a>> {
+    root.named_children(&mut root.walk())
+        .filter(|n| n.kind() == "import")
+        .filter_map(|import| {
+            let path = text(child(import, "qualified_identifier")?, src);
+            Some(Import {
+                path,
+                alias: child(import, "identifier")
+                    .map(|n| text(n, src))
+                    .unwrap_or_else(|| path.rsplit('.').next().unwrap_or(path)),
+                star: import.children(&mut import.walk()).any(|n| n.kind() == "*"),
+            })
+        })
+        .collect()
+}
+
+/// A top-level function an argument calls or references, named by the packages and names it may
+/// be declared under as seen from the argument's file.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) struct Callee {
+    pub(super) declared: Vec<(String, String)>,
+}
+
+const MAX_UNWRAP: usize = 8;
+
+/// The top-level function an argument resolves to when it is a call, a callable reference, a
+/// lambda whose body is a single call, or a `val` in the same file initialized with one of those.
+fn callee_of(value: Node, src: &str) -> Option<Callee> {
+    let mut node = value;
+    for _ in 0..MAX_UNWRAP {
+        node = match node.kind() {
+            "annotated_lambda" | "parenthesized_expression" => node.named_child(0)?,
+            "lambda_literal" => {
+                let body = node
+                    .named_children(&mut node.walk())
+                    .filter(|n| !n.is_extra() && n.kind() != "lambda_parameters")
+                    .collect::<Vec<_>>();
+                match body.as_slice() {
+                    [only] if only.kind() == "call_expression" => *only,
+                    _ => return None,
+                }
+            }
+            "call_expression" => {
+                let callee = node.named_child(0)?;
+                if callee.kind() == "call_expression" {
+                    callee
+                } else {
+                    return named(callee.kind() == "identifier", callee, src);
+                }
+            }
+            "callable_reference" => {
+                let reference = node.named_child(0)?;
+                return named(node.named_child_count() == 1, reference, src);
+            }
+            "identifier" => val_initializer(node, src)?,
+            _ => return None,
+        };
+    }
+    None
+}
+
+fn named(plain: bool, ident: Node, src: &str) -> Option<Callee> {
+    if !plain || ident.kind() != "identifier" {
+        return None;
+    }
+    let name = text(ident, src);
+    let mut root = ident;
+    while let Some(parent) = root.parent() {
+        if matches!(parent.kind(), "class_body" | "block" | "lambda_literal")
+            && parent.named_children(&mut parent.walk()).any(|n| {
+                n.kind() == "function_declaration"
+                    && n.child_by_field_name("name")
+                        .is_some_and(|n| text(n, src) == name)
+            })
+        {
+            return None;
+        }
+        root = parent;
+    }
+    let imports = imports(root, src);
+    let mut declared = imports
+        .iter()
+        .filter(|i| !i.star && i.alias == name)
+        .map(|i| {
+            let (package, name) = i.path.rsplit_once('.').unwrap_or(("", i.path));
+            (package.to_owned(), name.to_owned())
+        })
+        .collect::<Vec<_>>();
+    if declared.is_empty() {
+        declared.push((package(root, src).to_owned(), name.to_owned()));
+        declared.extend(
+            imports
+                .iter()
+                .filter(|i| i.star)
+                .map(|i| (i.path.to_owned(), name.to_owned())),
+        );
+    }
+    Some(Callee { declared })
+}
+
+/// The initializer of the `val` an identifier reads, when it is declared in an enclosing scope of
+/// the same file and no parameter in between shadows it.
+fn val_initializer<'t>(ident: Node<'t>, src: &str) -> Option<Node<'t>> {
+    let name = text(ident, src);
+    let mut node = ident;
+    while let Some(parent) = node.parent() {
+        let parameters = match parent.kind() {
+            "function_declaration" => child(parent, "function_value_parameters")
+                .map(|list| (list, "parameter"))
+                .into_iter()
+                .collect::<Vec<_>>(),
+            "lambda_literal" => child(parent, "lambda_parameters")
+                .map(|list| (list, "variable_declaration"))
+                .into_iter()
+                .collect(),
+            "class_declaration" => child(parent, "primary_constructor")
+                .and_then(|c| child(c, "class_parameters"))
+                .map(|list| (list, "class_parameter"))
+                .into_iter()
+                .collect(),
+            _ => vec![],
+        };
+        if parameters.iter().any(|(list, kind)| {
+            list.named_children(&mut list.walk())
+                .filter(|n| n.kind() == *kind)
+                .any(|n| child(n, "identifier").is_some_and(|i| text(i, src) == name))
+        }) {
+            return None;
+        }
+        if matches!(
+            parent.kind(),
+            "block" | "lambda_literal" | "class_body" | "source_file"
+        ) {
+            let ordered = matches!(parent.kind(), "block" | "lambda_literal");
+            if let Some(property) = parent
+                .named_children(&mut parent.walk())
+                .take_while(|n| !ordered || n.end_byte() <= node.start_byte())
+                .filter(|n| {
+                    n.kind() == "property_declaration"
+                        && child(*n, "variable_declaration")
+                            .and_then(|v| child(v, "identifier"))
+                            .is_some_and(|i| text(i, src) == name)
+                })
+                .last()
+            {
+                let parts = property.children(&mut property.walk()).collect::<Vec<_>>();
+                if !parts.iter().any(|n| n.kind() == "val") {
+                    return None;
+                }
+                return parts
+                    .iter()
+                    .skip_while(|n| n.kind() != "=")
+                    .skip(1)
+                    .find(|n| !n.is_extra())
+                    .copied();
+            }
+        }
+        node = parent;
+    }
+    None
+}
+
+/// The name positions of the top-level functions in a file, by package and name; extension
+/// functions are left out since a call without a receiver cannot reach them.
+pub(super) fn top_level_functions<'a>(
+    root: Node,
+    src: &'a str,
+) -> Vec<(&'a str, &'a str, Position)> {
+    let package = package(root, src);
+    root.named_children(&mut root.walk())
+        .filter(|n| {
+            n.kind() == "function_declaration"
+                && !n.children(&mut n.walk()).any(|n| n.kind() == ".")
+        })
+        .filter_map(|n| n.child_by_field_name("name"))
+        .map(|name| (package, text(name, src), start(name, src)))
+        .collect()
 }
