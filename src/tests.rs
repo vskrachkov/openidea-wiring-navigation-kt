@@ -116,7 +116,16 @@ fn imports_nested_calls_arity_and_utf16_positions() {
     let src = "package consumer\nimport service.make as wire\nfun configure() {\n  use(wire(1, /*😀*/ \"ok\"))\n  service.make(second = \"qualified\")\n  make(1, \"unimported\")\n  obj.wire(1, \"method\")\n  wire(1)\n  wire(1, \"two\", 3)\n}";
     let tree = plugin.parser.parse(src, None).unwrap();
     let mut targets = vec![];
-    collect(tree.root_node(), src, "Call.kt", &fun, 1, &[], &mut targets);
+    collect(
+        tree.root_node(),
+        src,
+        "Call.kt",
+        &fun,
+        1,
+        &[],
+        &mut targets,
+        &mut |_| false,
+    );
     assert_eq!(
         targets
             .iter()
@@ -175,6 +184,19 @@ fn wired(decl: &str, param: &str, call_sites: &[&str]) -> Vec<String> {
             Some((f, slot))
         })
         .unwrap();
+    let mut functions = BTreeSet::new();
+    for src in call_sites {
+        let tree = plugin.parser.parse(src, None).unwrap();
+        for d in top_level_declarations(tree.root_node(), src) {
+            if d.function {
+                functions.insert(if d.package.is_empty() {
+                    d.name.to_owned()
+                } else {
+                    format!("{}.{}", d.package, d.name)
+                });
+            }
+        }
+    }
     let mut targets = vec![];
     for src in call_sites {
         let tree = plugin.parser.parse(src, None).unwrap();
@@ -186,6 +208,7 @@ fn wired(decl: &str, param: &str, call_sites: &[&str]) -> Vec<String> {
             slot,
             &[],
             &mut targets,
+            &mut |import| functions.contains(import),
         );
     }
     targets.into_iter().map(|t| t.label).collect()
@@ -472,6 +495,7 @@ fn chooser_rows_show_a_concise_argument_its_container_and_file_line() {
         0,
         &[],
         &mut targets,
+        &mut |_| false,
     );
     let rows = targets
         .iter()
@@ -1485,4 +1509,26 @@ fn call_on_a_value_named_like_the_package_is_not_wired() {
         ]),
         None
     );
+}
+
+#[test]
+fn explicit_import_of_another_factory_hides_the_same_package_one() {
+    let decl = "package a\n\nfun factory(x: Int) = x";
+    let call = "package a\n\nimport b.factory\n\nfun wire() = factory(7)";
+    let other = "package b\n\nfun factory(x: Int) = x";
+    assert!(wired(decl, "x", &[call, other]).is_empty());
+}
+
+#[test]
+fn same_file_declaration_hides_a_star_imported_factory() {
+    let decl = "package a\n\nfun factory(x: Int) = x";
+    let call = "package c\n\nimport a.*\n\nfun factory(x: Int) = x\n\nfun wire() = factory(7)";
+    assert!(wired(decl, "x", &[call]).is_empty());
+}
+
+#[test]
+fn explicit_import_of_the_factory_wins_over_a_star_import() {
+    let decl = "package a\n\nfun factory(x: Int) = x";
+    let call = "package c\n\nimport a.factory\nimport b.*\n\nfun wire() = factory(7)";
+    assert_eq!(wired(decl, "x", &[call]), ["7"]);
 }

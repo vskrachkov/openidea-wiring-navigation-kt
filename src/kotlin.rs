@@ -495,6 +495,7 @@ pub(super) fn collect(
     slot: usize,
     overloads: &[Factory],
     out: &mut Vec<Target>,
+    imports_function: &mut dyn FnMut(&str) -> bool,
 ) -> Vec<Handoff> {
     let mut handed = Vec::new();
     let full = if fun.package.is_empty() {
@@ -503,15 +504,24 @@ pub(super) fn collect(
         format!("{}.{}", fun.package, fun.name)
     };
     let mut names = BTreeSet::new();
-    let mut visible = package(root, src) == fun.package;
+    let own = package(root, src) == fun.package;
+    let mut starred = false;
+    let mut imported_elsewhere = false;
     for import in imports(root, src) {
         if import.star {
-            visible |= import.path == fun.package;
+            starred |= import.path == fun.package;
         } else if import.path == full {
             names.insert(import.alias);
+        } else {
+            imported_elsewhere |= import.alias == fun.name && imports_function(import.path);
         }
     }
-    if visible {
+    let declared_here = || {
+        top_level_declarations(root, src)
+            .iter()
+            .any(|d| d.name == fun.name)
+    };
+    if !imported_elsewhere && (own || starred && !declared_here()) {
         names.insert(fun.name);
     }
     for host in factories(root, src, path) {

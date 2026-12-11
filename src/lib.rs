@@ -86,6 +86,30 @@ impl Wiring {
         Some(place)
     }
 
+    /// Whether a fully qualified name names a project top-level function visible from a file.
+    fn declares_function(&mut self, project: &Project, qualified: &str, from: &str) -> bool {
+        let (package, name) = qualified.rsplit_once('.').unwrap_or(("", qualified));
+        let Ok(paths) = candidate_paths(project, name) else {
+            return false;
+        };
+        paths.into_iter().any(|path| {
+            let Ok(src) = project.read_file(&path) else {
+                return false;
+            };
+            let Some(tree) = self.parser.parse(&src, None) else {
+                return false;
+            };
+            top_level_declarations(tree.root_node(), &src)
+                .iter()
+                .any(|d| {
+                    d.function
+                        && d.package == package
+                        && d.name == name
+                        && (!d.private || path == from)
+                })
+        })
+    }
+
     /// The project top-level function a callee names, when the first lookup tier that finds a
     /// declaration visible from the caller's file finds exactly that one function.
     fn declaration(&mut self, project: &Project, callee: &Callee, from: &str) -> Option<Place> {
@@ -172,6 +196,7 @@ impl Wiring {
                 slot,
                 &overloads,
                 &mut targets,
+                &mut |import| self.declares_function(project, import, &candidate),
             ));
         }
         let mut visited = BTreeSet::new();
