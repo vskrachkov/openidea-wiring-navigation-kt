@@ -44,6 +44,7 @@ pub(super) struct Parameter<'a> {
     pub(super) position: Position,
     default: Option<(Position, &'a str, Option<Callee>)>,
     type_text: &'a str,
+    receiver: bool,
 }
 pub(super) struct Factory<'a> {
     pub(super) name: &'a str,
@@ -84,6 +85,7 @@ pub(super) fn factories<'a>(root: Node, src: &'a str, path: &'a str) -> Vec<Fact
             let Some(id) = child(param, "identifier") else {
                 continue;
             };
+            let receiver = has_receiver(param);
             let mut next = param.next_sibling();
             while next.is_some_and(|n| n.is_extra()) {
                 next = next.and_then(|n| n.next_sibling());
@@ -92,7 +94,7 @@ pub(super) fn factories<'a>(root: Node, src: &'a str, path: &'a str) -> Vec<Fact
                 loop {
                     n = n.next_sibling()?;
                     if !n.is_extra() {
-                        return Some((start(n, src), text(n, src), callee_of(n, src)));
+                        return Some((start(n, src), text(n, src), callee_of(n, src, receiver)));
                     }
                 }
             });
@@ -105,6 +107,7 @@ pub(super) fn factories<'a>(root: Node, src: &'a str, path: &'a str) -> Vec<Fact
                     .map(|n| text(n, src))
                     .unwrap_or(""),
                 default,
+                receiver,
             });
         }
         out.push(Factory {
@@ -118,6 +121,18 @@ pub(super) fn factories<'a>(root: Node, src: &'a str, path: &'a str) -> Vec<Fact
         });
     }
     out
+}
+
+fn has_receiver(param: Node) -> bool {
+    let mut ty = param.named_child(param.named_child_count().saturating_sub(1));
+    while let Some(n) = ty.filter(|n| matches!(n.kind(), "nullable_type" | "parenthesized_type")) {
+        ty = n.named_child(0);
+    }
+    ty.is_some_and(|n| {
+        n.kind() == "function_type"
+            && n.named_child(0)
+                .is_some_and(|first| first.kind() != "function_type_parameters")
+    })
 }
 
 pub(super) struct Target {
@@ -294,7 +309,7 @@ pub(super) fn collect(
                         start(value, src),
                         concise(text(value, src)),
                         container(value, src, path),
-                        callee_of(value, src),
+                        callee_of(value, src, fun.params[slot].receiver),
                     )),
                     None => fun.params[slot].default.as_ref().map(|(pos, value, dive)| {
                         (
@@ -384,7 +399,7 @@ const MAX_UNWRAP: usize = 8;
 
 /// The top-level function an argument resolves to when it is a call, a callable reference, a
 /// lambda whose body is a single call, or a `val` in the same file initialized with one of those.
-fn callee_of(value: Node, src: &str) -> Option<Callee> {
+fn callee_of(value: Node, src: &str, receiver: bool) -> Option<Callee> {
     if implicit_receiver(value) {
         return None;
     }
@@ -392,7 +407,7 @@ fn callee_of(value: Node, src: &str) -> Option<Callee> {
     for _ in 0..MAX_UNWRAP {
         node = match node.kind() {
             "annotated_lambda" | "parenthesized_expression" => node.named_child(0)?,
-            "lambda_literal" => {
+            "lambda_literal" if !receiver => {
                 let body = node
                     .named_children(&mut node.walk())
                     .filter(|n| !n.is_extra() && n.kind() != "lambda_parameters")
@@ -418,10 +433,13 @@ fn callee_of(value: Node, src: &str) -> Option<Callee> {
 }
 
 fn implicit_receiver(node: Node) -> bool {
-    std::iter::successors(node.parent(), |n| n.parent()).any(|n| {
-        n.kind() == "lambda_literal"
-            || n.kind() == "function_declaration"
-                && n.children(&mut n.walk()).any(|c| c.kind() == ".")
+    std::iter::successors(node.parent(), |n| n.parent()).any(|n| match n.kind() {
+        "lambda_literal" => true,
+        "function_declaration" => n.children(&mut n.walk()).any(|c| c.kind() == "."),
+        "class_declaration" | "object_declaration" | "companion_object" | "object_literal" => {
+            child(n, "delegation_specifiers").is_some()
+        }
+        _ => false,
     })
 }
 

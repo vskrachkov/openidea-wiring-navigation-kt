@@ -1036,3 +1036,37 @@ fn default_and_explicit_argument_reaching_different_functions_are_listed() {
         at("App.kt", 3, 20)
     );
 }
+
+#[test]
+fn lambda_for_a_parameter_with_a_receiver_stays_on_the_argument() {
+    let factory = "fun Factory(input: Config.() -> String) = Unit\n";
+    let app = "fun gather(): String = \"\"\nfun wire() = Factory { gather() }\n";
+    assert_eq!(
+        dive(&[("Factory.kt", factory), ("App.kt", app)]),
+        at("App.kt", 1, 21)
+    );
+}
+
+#[test]
+fn default_lambda_for_a_parameter_with_a_receiver_stays_on_the_default() {
+    let factory = "fun gather(): String = \"\"\nfun Factory(input: (Config.() -> String)? = { gather() }) = Unit\n";
+    let app = "fun wire() = Factory()\n";
+    assert_eq!(
+        dive(&[("Factory.kt", factory), ("App.kt", app)]),
+        at("Factory.kt", 1, 44)
+    );
+}
+
+#[test]
+fn call_inside_a_class_with_a_supertype_stays_on_the_argument() {
+    assert!(!opens_gather(&format!(
+        "{GATHER}open class Base\nclass W : Base() {{\n    fun wire() = Factory(input = gather())\n}}\n"
+    )));
+}
+
+#[test]
+fn call_inside_a_class_without_a_supertype_opens_the_called_function() {
+    assert!(opens_gather(&format!(
+        "{GATHER}class W {{\n    fun wire() = Factory(input = gather())\n}}\n"
+    )));
+}
