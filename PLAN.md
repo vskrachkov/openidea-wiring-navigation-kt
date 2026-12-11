@@ -108,8 +108,9 @@ The v0.1.59 plugin host loaded the compiled tree-sitter component and returned t
 - Cycles stop where they come back. Pass-along needs the receiving function to resolve to exactly one
   declaration, so overloaded receivers are not followed.
 
-### Phase 8 — Packaging & release (≈ `857f146`, `5c6dfe3`)
-- `openidea-plugin build` followed by `openidea-plugin pack` → `.oiplugin`; GitHub Actions release asset; optional listing in `l0ng-ai/openidea-plugins`.
+### Phase 8 — Packaging (≈ `857f146`, `5c6dfe3`)
+- The plugin stays private: no GitHub release, no marketplace listing, nothing published.
+- Local only: `openidea-plugin build`, then a local `.oiplugin` package checked with `openidea-plugin check`.
 
 ### Dropped
 - gRPC/proto navigation, IntelliJ settings configurable, popup renderer/grouping/labels, K2 Analysis API caching.
