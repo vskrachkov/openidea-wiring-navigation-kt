@@ -888,3 +888,15 @@ fn earlier_parameter_shadows_a_function_called_in_a_default() {
         at("Factory.kt", 0, 76)
     );
 }
+
+#[test]
+fn calling_a_call_result_stays_on_the_argument() {
+    let app = "fun gather(): () -> ((String) -> String) = { { it } }\nfun wire() {\n    Factory(input = gather()())\n}";
+    assert!(!opens_gather(app));
+}
+
+#[test]
+fn call_with_a_trailing_lambda_opens_the_called_function() {
+    let app = "fun gather(f: () -> Unit): (String) -> String = { it }\nfun wire() {\n    Factory(input = gather() { })\n}";
+    assert!(opens_gather(app));
+}

@@ -398,12 +398,8 @@ fn callee_of(value: Node, src: &str) -> Option<Callee> {
                 }
             }
             "call_expression" => {
-                let callee = node.named_child(0)?;
-                if callee.kind() == "call_expression" {
-                    callee
-                } else {
-                    return named(callee.kind() == "identifier", callee, src);
-                }
+                let callee = head(node).named_child(0)?;
+                return named(callee.kind() == "identifier", callee, src);
             }
             "callable_reference" => {
                 let reference = node.named_child(0)?;
