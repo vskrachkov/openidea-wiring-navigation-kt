@@ -123,7 +123,6 @@ fn imports_nested_calls_arity_and_utf16_positions() {
         &fun,
         1,
         &[],
-        false,
         &mut targets,
         &mut |_| false,
     );
@@ -194,6 +193,13 @@ fn wired(decl: &str, param: &str, call_sites: &[&str]) -> Vec<String> {
         .map(|src| (*src, plugin.parser.parse(src, None).unwrap()))
         .collect::<Vec<_>>();
     let mut imported_takes = |lookup| {
+        if let Lookup::Member(scope) = &lookup {
+            return scope.hides(|ty, parents| {
+                trees
+                    .iter()
+                    .any(|(src, tree)| scope.in_file(tree.root_node(), src, ty, true, parents))
+            });
+        }
         let Lookup::Import(import, shape) = lookup else {
             return false;
         };
@@ -214,9 +220,6 @@ fn wired(decl: &str, param: &str, call_sites: &[&str]) -> Vec<String> {
                 })
         })
     };
-    let members = trees
-        .iter()
-        .any(|(src, tree)| declares_member(tree.root_node(), src, fun.name));
     let mut targets = vec![];
     for src in call_sites {
         let tree = plugin.parser.parse(src, None).unwrap();
@@ -227,7 +230,6 @@ fn wired(decl: &str, param: &str, call_sites: &[&str]) -> Vec<String> {
             &fun,
             slot,
             &overloads,
-            members,
             &mut targets,
             &mut imported_takes,
         );
@@ -515,7 +517,6 @@ fn chooser_rows_show_a_concise_argument_its_container_and_file_line() {
         &fun,
         0,
         &[],
-        false,
         &mut targets,
         &mut |_| false,
     );
@@ -2256,4 +2257,40 @@ fn repeated_function_value_handoffs_share_declaration_searches() {
     );
     assert_eq!(opened, at("App.kt", 30, 28));
     assert!(searches <= 10, "{searches} searches");
+}
+
+#[test]
+fn implicit_members_must_be_reachable_from_the_receiver() {
+    let decl = "package a\nfun factory(x: Int) = x";
+    let real = "package a\nimport model.Base as Parent\nclass Real : Parent() {\n fun setup() = factory(7)\n}";
+    let base = "package model\nopen class Base : Root()";
+    let fake = "package a\nclass Fake {\n fun factory(x: Int) = x\n}";
+    let files = [
+        ("F.kt", decl),
+        ("Real.kt", real),
+        ("Base.kt", base),
+        ("/project/src/test/kotlin/Fake.kt", fake),
+    ];
+    assert_eq!(dive(&files), at("Real.kt", 3, 23));
+    assert_eq!(
+        dive(&[files[0], files[1], files[2], ("Fake.kt", fake)]),
+        at("Real.kt", 3, 23)
+    );
+    let inherited = "package model\nopen class Root {\n fun factory(x: Int) = x\n}";
+    assert_eq!(
+        dive(&[files[0], files[1], files[2], ("Root.kt", inherited)]),
+        None
+    );
+}
+
+#[test]
+fn declared_lambda_receiver_hides_its_members() {
+    let decl = "package a\nfun factory(x: Int) = x";
+    let call =
+        "package a\nimport model.C as Config\nval configure: Config.() -> Int = { factory(73) }";
+    let model = "package model\nclass C {\n fun factory(x: Int) = x\n}";
+    assert_eq!(
+        dive(&[("F.kt", decl), ("App.kt", call), ("C.kt", model)]),
+        None
+    );
 }

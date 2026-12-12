@@ -868,6 +868,7 @@ pub(super) fn argument_for(
 pub(super) enum Lookup {
     Import(String, Option<Shape>),
     Value(String, String),
+    Member(Receivers),
 }
 
 pub(super) fn collect(
@@ -877,7 +878,6 @@ pub(super) fn collect(
     fun: &Factory,
     slot: usize,
     overloads: &[Factory],
-    members: bool,
     out: &mut Vec<Target>,
     lookup: &mut dyn FnMut(Lookup) -> bool,
 ) -> Vec<Handoff> {
@@ -906,7 +906,8 @@ pub(super) fn collect(
             && !top_level_declarations(root, src)
                 .iter()
                 .any(|d| d.name == fun.name);
-    let mut visible = |name: &str, shape: Option<Shape>, comparison: bool| {
+    let mut visible = |ident: Node, shape: Option<Shape>, comparison: bool| {
+        let name = unquoted(ident, src);
         (names.contains(name)
             || implicit
                 && name == fun.name
@@ -914,6 +915,8 @@ pub(super) fn collect(
                     .iter()
                     .any(|import| lookup(Lookup::Import((*import).into(), shape.clone()))))
             && !(comparison && lookup(Lookup::Value(package(root, src).into(), name.into())))
+            && !Receivers::at(ident, root, src, &imports)
+                .is_some_and(|scope| lookup(Lookup::Member(scope)))
     };
     for host in factories(root, src, path) {
         for param in &host.params {
@@ -928,7 +931,7 @@ pub(super) fn collect(
             let reference = reference_shape(param.ty);
             if shadowed(ident, src)
                 || !visible(
-                    unquoted(ident, src),
+                    ident,
                     reference.as_ref().map(|(shape, _)| shape.clone()),
                     false,
                 )
@@ -977,12 +980,7 @@ pub(super) fn collect(
         if let Some(callee) = called(node, src)
             && (callee.kind() == "identifier"
                 && !shadowed(callee, src)
-                && !(members && implicit_receiver(callee))
-                && visible(
-                    unquoted(callee, src),
-                    shape(node, src),
-                    node.kind() == "binary_expression",
-                )
+                && visible(callee, shape(node, src), node.kind() == "binary_expression")
                 || callee.kind() == "navigation_expression"
                     && qualified(text(callee, src)) == full
                     && !std::iter::successors(Some(callee), |n| n.named_child(0))
@@ -1137,7 +1135,8 @@ fn callee_of(value: Node, src: &str, mut receiver: bool) -> Option<Callee> {
 
 fn implicit_receiver(node: Node) -> bool {
     std::iter::successors(node.parent(), |n| n.parent()).any(|n| match n.kind() {
-        "function_declaration" => n.children(&mut n.walk()).any(|c| c.kind() == "."),
+        "function_declaration" => extension_receiver(n).is_some(),
+        "lambda_literal" => lambda_receiver(n).is_some(),
         "class_declaration" | "object_declaration" | "companion_object" | "object_literal" => {
             child(n, "delegation_specifiers").is_some()
         }
@@ -1467,29 +1466,202 @@ fn bindings(scope: Node) -> Vec<(Node, Binding)> {
     out
 }
 
-/// Whether a file declares a member or an extension function of a name, which a call without a
-/// receiver reaches through an implicit receiver ahead of a top-level function.
-pub(super) fn declares_member(root: Node, src: &str, name: &str) -> bool {
-    let mut cursor = root.walk();
-    loop {
-        let node = cursor.node();
-        if node.kind() == "function_declaration"
-            && node
-                .child_by_field_name("name")
-                .is_some_and(|id| unquoted(id, src) == name)
-            && (node.parent().is_none_or(|p| p.kind() != "source_file")
-                || node.children(&mut node.walk()).any(|n| n.kind() == "."))
-        {
-            return true;
-        }
-        if cursor.goto_first_child() {
-            continue;
-        }
-        while !cursor.goto_next_sibling() {
-            if !cursor.goto_parent() {
-                return false;
+/// Joins a declaration name to its package or containing class.
+fn in_package(package: &str, name: &str) -> String {
+    if package.is_empty() {
+        name.into()
+    } else {
+        format!("{package}.{name}")
+    }
+}
+
+/// Possible qualified names of a spelling in a Kotlin file.
+fn visible_names(name: &str, package: &str, imports: &[Import]) -> BTreeSet<String> {
+    let (first, rest) = name
+        .split_once('.')
+        .map_or((name, String::new()), |(first, rest)| {
+            (first, format!(".{rest}"))
+        });
+    let explicit = imports
+        .iter()
+        .filter(|i| !i.star && i.alias == first)
+        .map(|i| format!("{}{rest}", i.path));
+    let mut names = BTreeSet::from([in_package(package, name)]);
+    names.extend(explicit);
+    names.extend(
+        imports
+            .iter()
+            .filter(|i| i.star)
+            .map(|i| in_package(&i.path, name)),
+    );
+    if name.contains('.') {
+        names.insert(name.into());
+    }
+    names
+}
+
+/// The classifier named by a receiver or supertype, without its type arguments.
+fn classifier(mut ty: Node, src: &str) -> Option<String> {
+    while matches!(
+        ty.kind(),
+        "nullable_type"
+            | "parenthesized_type"
+            | "delegation_specifier"
+            | "constructor_invocation"
+            | "explicit_delegation"
+    ) {
+        ty = ty.named_children(&mut ty.walk()).find(|c| !c.is_extra())?;
+    }
+    if ty.kind() != "user_type" {
+        return None;
+    }
+    let names = ty
+        .named_children(&mut ty.walk())
+        .filter(|n| n.kind() == "identifier")
+        .map(|n| unquoted(n, src))
+        .collect::<Vec<_>>();
+    (!names.is_empty()).then(|| names.join("."))
+}
+
+/// The declared receiver of an extension function.
+fn extension_receiver(function: Node) -> Option<Node> {
+    function
+        .children(&mut function.walk())
+        .find(|n| n.kind() == ".")?
+        .prev_named_sibling()
+}
+
+/// The receiver type expected for a lambda initializer, default, or expression body.
+fn lambda_receiver(lambda: Node) -> Option<Node> {
+    let mut expression = lambda;
+    while let Some(parent) = expression.parent().filter(|n| {
+        matches!(
+            n.kind(),
+            "parenthesized_expression" | "annotated_lambda" | "function_body"
+        )
+    }) {
+        expression = parent;
+    }
+    let parent = expression.parent()?;
+    let ty = match parent.kind() {
+        "property_declaration" => child(parent, "variable_declaration")?.named_child(1)?,
+        "function_declaration" => expression.prev_named_sibling()?,
+        "function_value_parameters" => expression.prev_named_sibling()?.named_child(1)?,
+        _ => return None,
+    };
+    let mut ty = ty;
+    while matches!(ty.kind(), "nullable_type" | "parenthesized_type") {
+        ty = ty.named_child(0)?;
+    }
+    takes_receiver(Some(ty)).then(|| ty.named_child(0))?
+}
+
+/// The implicit receiver types at a call and the extension names visible there.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(super) struct Receivers {
+    types: BTreeSet<String>,
+    name: String,
+    extensions: BTreeSet<String>,
+}
+
+impl Receivers {
+    fn at(node: Node, root: Node, src: &str, imports: &[Import]) -> Option<Self> {
+        let pkg = package(root, src);
+        let mut types = BTreeSet::new();
+        for (scope, _) in scopes(node) {
+            let receiver = match scope.kind() {
+                "lambda_literal" => lambda_receiver(scope),
+                "function_declaration" => extension_receiver(scope),
+                "class_declaration" | "object_declaration" | "object_literal"
+                | "companion_object" => {
+                    if let Some(name) = scope.child_by_field_name("name") {
+                        types.insert(in_package(pkg, unquoted(name, src)));
+                    }
+                    if let Some(parents) = child(scope, "delegation_specifiers") {
+                        for ty in parents
+                            .named_children(&mut parents.walk())
+                            .filter_map(|n| classifier(n, src))
+                        {
+                            types.extend(visible_names(&ty, pkg, imports));
+                        }
+                    }
+                    None
+                }
+                _ => None,
+            };
+            if let Some(ty) = receiver.and_then(|n| classifier(n, src)) {
+                types.extend(visible_names(&ty, pkg, imports));
             }
         }
+        let name = unquoted(node, src);
+        (!types.is_empty()).then(|| Self {
+            types,
+            name: name.into(),
+            extensions: visible_names(name, pkg, imports),
+        })
+    }
+
+    /// Checks receiver classes and their ancestors, visiting each qualified type once.
+    pub(super) fn hides(&self, mut check: impl FnMut(&str, &mut Vec<String>) -> bool) -> bool {
+        let mut pending = self.types.iter().cloned().collect::<Vec<_>>();
+        let mut seen = BTreeSet::new();
+        while let Some(ty) = pending.pop() {
+            if seen.insert(ty.clone()) && check(&ty, &mut pending) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Finds a member or visible extension on one type and queues its declared supertypes.
+    pub(super) fn in_file(
+        &self,
+        root: Node,
+        src: &str,
+        ty: &str,
+        same_file: bool,
+        parents: &mut Vec<String>,
+    ) -> bool {
+        let pkg = package(root, src);
+        let imports = imports(root, src);
+        for decl in root.named_children(&mut root.walk()) {
+            let Some(name) = decl.child_by_field_name("name") else {
+                continue;
+            };
+            let full = in_package(pkg, unquoted(name, src));
+            if !same_file && is_private(decl, src) {
+                continue;
+            }
+            match decl.kind() {
+                "class_declaration" | "object_declaration" if full == ty => {
+                    if let Some(body) = child(decl, "class_body")
+                        && bindings(body)
+                            .iter()
+                            .any(|(id, _)| unquoted(*id, src) == self.name)
+                    {
+                        return true;
+                    }
+                    if let Some(supers) = child(decl, "delegation_specifiers") {
+                        for parent in supers
+                            .named_children(&mut supers.walk())
+                            .filter_map(|n| classifier(n, src))
+                        {
+                            parents.extend(visible_names(&parent, pkg, &imports));
+                        }
+                    }
+                }
+                "function_declaration" if self.extensions.contains(&full) => {
+                    if extension_receiver(decl)
+                        .and_then(|n| classifier(n, src))
+                        .is_some_and(|r| visible_names(&r, pkg, &imports).contains(ty))
+                    {
+                        return true;
+                    }
+                }
+                _ => (),
+            }
+        }
+        false
     }
 }
 

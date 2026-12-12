@@ -9,7 +9,7 @@ use tree_sitter::Parser;
 mod kotlin;
 use kotlin::{
     Callee, Handoff, Lookup, Rivals, Shape, Target, argument_for, callables, chained, collect,
-    declares_member, factories, handed_over, slots, takes, top_level_declarations,
+    factories, handed_over, slots, takes, top_level_declarations,
 };
 
 struct Wiring {
@@ -295,15 +295,6 @@ impl Wiring {
         } else {
             candidate_paths(project, name)?
         };
-        let mut members = fun.private;
-        for candidate in &files {
-            if members {
-                break;
-            }
-            let source = project.read_file(candidate)?;
-            let tree = self.parser.parse(&source, None).ok_or(Error::Cancelled)?;
-            members = declares_member(tree.root_node(), &source, name);
-        }
         let mut targets = Vec::new();
         let mut handoffs = Vec::new();
         let mut imported = HashMap::new();
@@ -317,7 +308,6 @@ impl Wiring {
                 &fun,
                 slot,
                 &overloads,
-                members,
                 &mut targets,
                 &mut |lookup| {
                     *imported
@@ -326,6 +316,26 @@ impl Wiring {
                             Lookup::Import(import, shape) => {
                                 self.imported_takes(project, &import, candidate, shape.as_ref())
                             }
+                            Lookup::Member(scope) => scope.hides(|ty, parents| {
+                                let name = ty.rsplit('.').next().unwrap_or(ty);
+                                let Ok(paths) = candidate_paths(project, name) else {
+                                    return true;
+                                };
+                                paths.iter().filter(|p| sees(candidate, p, &root)).any(|p| {
+                                    let Ok(src) = project.read_file(p) else {
+                                        return true;
+                                    };
+                                    self.parser.parse(&src, None).is_none_or(|tree| {
+                                        scope.in_file(
+                                            tree.root_node(),
+                                            &src,
+                                            ty,
+                                            p == candidate,
+                                            parents,
+                                        )
+                                    })
+                                })
+                            }),
                             Lookup::Value(package, name) => {
                                 self.package_value(project, &package, &name, candidate)
                             }
