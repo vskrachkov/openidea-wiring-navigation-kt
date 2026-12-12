@@ -1684,3 +1684,32 @@ fn function_taking_the_call_arguments_by_name_and_default_is_opened() {
         at("Own.kt", 0, 4)
     );
 }
+
+#[test]
+fn production_call_does_not_open_a_test_function() {
+    assert_eq!(
+        dive(&[
+            ("Factory.kt", "fun factory(x: List<Int>) = x\n"),
+            (
+                "/project/src/test/kotlin/Fixtures.kt",
+                "fun listOf(x: Int): List<Int> = emptyList()\n"
+            ),
+            ("App.kt", "fun wire() = factory(listOf(3))\n")
+        ]),
+        at("App.kt", 0, 21)
+    );
+}
+
+#[test]
+fn production_call_is_not_wired_to_a_test_factory() {
+    assert_eq!(
+        dive(&[
+            (
+                "/project/src/test/kotlin/Factory.kt",
+                "fun factory(x: Int) = x\n"
+            ),
+            ("App.kt", "fun wire() = factory(3)\n")
+        ]),
+        None
+    );
+}

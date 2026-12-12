@@ -103,7 +103,13 @@ impl Wiring {
         let Ok(paths) = candidate_paths(project, name) else {
             return false;
         };
+        let Ok(root) = project.root() else {
+            return false;
+        };
         paths.into_iter().any(|path| {
+            if !sees(from, &path, &root) {
+                return false;
+            }
             let Ok(src) = project.read_file(&path) else {
                 return false;
             };
@@ -131,8 +137,12 @@ impl Wiring {
             .map(|(_, name)| name.as_str())
             .collect::<BTreeSet<_>>();
         let mut found = BTreeSet::new();
+        let root = project.root().ok()?;
         for name in names {
             for path in candidate_paths(project, name).ok()? {
+                if !sees(from, &path, &root) {
+                    continue;
+                }
                 let src = project.read_file(&path).ok()?;
                 let tree = self.parser.parse(&src, None)?;
                 let functions = factories(tree.root_node(), &src, &path);
@@ -210,9 +220,10 @@ impl Wiring {
         } else {
             candidate_paths(project, name)?
         };
+        let root = project.root()?;
         let mut targets = Vec::new();
         let mut handoffs = VecDeque::new();
-        for candidate in paths {
+        for candidate in paths.into_iter().filter(|c| sees(c, path, &root)) {
             let source = project.read_file(&candidate)?;
             let tree = self.parser.parse(&source, None).ok_or(Error::Cancelled)?;
             handoffs.extend(collect(
@@ -226,7 +237,6 @@ impl Wiring {
                 &mut |import| self.declares_function(project, import, &candidate),
             ));
         }
-        let root = project.root()?;
         let mut visited = HashMap::new();
         while let Some(handoff) = handoffs.pop_front() {
             if handoff.hops >= hops {
@@ -409,6 +419,12 @@ fn candidate_paths(project: &Project, name: &str) -> Result<BTreeSet<String>, Er
         .into_iter()
         .map(|m| m.location.path)
         .collect())
+}
+
+/// Whether code in one file may refer to a declaration in another: production code cannot see test
+/// sources.
+fn sees(from: &str, to: &str, root: &str) -> bool {
+    !in_tests(to, root) || in_tests(from, root)
 }
 
 fn in_tests(path: &str, root: &str) -> bool {
