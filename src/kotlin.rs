@@ -677,6 +677,7 @@ pub(super) fn collect(
     fun: &Factory,
     slot: usize,
     overloads: &[Factory],
+    members: bool,
     out: &mut Vec<Target>,
     imported_takes: &mut dyn FnMut(&str, Option<&Shape>) -> bool,
 ) -> Vec<Handoff> {
@@ -752,6 +753,7 @@ pub(super) fn collect(
         if let Some(callee) = called(node)
             && (callee.kind() == "identifier"
                 && !shadowed(callee, src)
+                && !(members && implicit_receiver(callee))
                 && visible(unquoted(callee, src), shape(node, src))
                 || callee.kind() == "navigation_expression"
                     && qualified(text(callee, src)) == full
@@ -1220,6 +1222,32 @@ fn bindings(scope: Node) -> Vec<(Node, Binding)> {
         }
     }
     out
+}
+
+/// Whether a file declares a member or an extension function of a name, which a call without a
+/// receiver reaches through an implicit receiver ahead of a top-level function.
+pub(super) fn declares_member(root: Node, src: &str, name: &str) -> bool {
+    let mut cursor = root.walk();
+    loop {
+        let node = cursor.node();
+        if node.kind() == "function_declaration"
+            && node
+                .child_by_field_name("name")
+                .is_some_and(|id| unquoted(id, src) == name)
+            && (node.parent().is_none_or(|p| p.kind() != "source_file")
+                || node.children(&mut node.walk()).any(|n| n.kind() == "."))
+        {
+            return true;
+        }
+        if cursor.goto_first_child() {
+            continue;
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return false;
+            }
+        }
+    }
 }
 
 /// The parameter lists a call to the top-level declaration at a position may bind to: a function's

@@ -8,8 +8,8 @@ use tree_sitter::Parser;
 
 mod kotlin;
 use kotlin::{
-    Callee, Handoff, Rivals, Shape, Target, callables, chained, collect, factories, handed_over,
-    slots, takes, top_level_declarations,
+    Callee, Handoff, Rivals, Shape, Target, callables, chained, collect, declares_member,
+    factories, handed_over, slots, takes, top_level_declarations,
 };
 
 struct Wiring {
@@ -225,34 +225,40 @@ impl Wiring {
             })
             .ok_or(Error::Stale)?;
         let fun = overloads.remove(index);
-        let paths = if fun.private {
-            BTreeSet::from([path.to_owned()])
-        } else {
-            candidate_paths(project, name)?
-        };
         let root = project.root()?;
+        let mut files = Vec::new();
+        for candidate in candidate_paths(project, name)? {
+            let source = project.read_file(&candidate)?;
+            let tree = self.parser.parse(&source, None).ok_or(Error::Cancelled)?;
+            files.push((candidate, source, tree));
+        }
+        let members = files
+            .iter()
+            .any(|(_, source, tree)| declares_member(tree.root_node(), source, name));
         let mut targets = Vec::new();
         let mut handoffs = VecDeque::new();
         let mut imported = HashMap::new();
-        for candidate in paths.into_iter().filter(|c| sees(c, path, &root)) {
-            let source = project.read_file(&candidate)?;
-            let tree = self.parser.parse(&source, None).ok_or(Error::Cancelled)?;
+        for (candidate, source, tree) in files
+            .iter()
+            .filter(|(c, ..)| sees(c, path, &root) && (!fun.private || c == path))
+        {
             handoffs.extend(collect(
                 tree.root_node(),
-                &source,
-                &candidate,
+                source,
+                candidate,
                 &fun,
                 slot,
                 &overloads,
+                members,
                 &mut targets,
                 &mut |import, shape| {
                     *imported
                         .entry((
                             import.to_owned(),
                             shape.cloned(),
-                            in_tests(&candidate, &root),
+                            in_tests(candidate, &root),
                         ))
-                        .or_insert_with(|| self.imported_takes(project, import, &candidate, shape))
+                        .or_insert_with(|| self.imported_takes(project, import, candidate, shape))
                 },
             ));
         }

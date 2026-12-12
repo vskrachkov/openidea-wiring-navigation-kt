@@ -123,6 +123,7 @@ fn imports_nested_calls_arity_and_utf16_positions() {
         &fun,
         1,
         &[],
+        false,
         &mut targets,
         &mut |_, _| false,
     );
@@ -210,6 +211,9 @@ fn wired(decl: &str, param: &str, call_sites: &[&str]) -> Vec<String> {
                 })
         })
     };
+    let members = trees
+        .iter()
+        .any(|(src, tree)| declares_member(tree.root_node(), src, fun.name));
     let mut targets = vec![];
     for src in call_sites {
         let tree = plugin.parser.parse(src, None).unwrap();
@@ -220,6 +224,7 @@ fn wired(decl: &str, param: &str, call_sites: &[&str]) -> Vec<String> {
             &fun,
             slot,
             &overloads,
+            members,
             &mut targets,
             &mut imported_takes,
         );
@@ -507,6 +512,7 @@ fn chooser_rows_show_a_concise_argument_its_container_and_file_line() {
         &fun,
         0,
         &[],
+        false,
         &mut targets,
         &mut |_, _| false,
     );
@@ -1815,4 +1821,22 @@ fn overridable_property_initializer_is_not_followed() {
         dive(&[("Factory.kt", DIVE_FACTORY), ("App.kt", app)]),
         at("App.kt", 0, 4)
     );
+}
+
+#[test]
+fn call_reaching_an_inherited_member_is_not_wired() {
+    let decl = "fun factory(x: Int) = x";
+    let call = "open class Base {\n    fun factory(x: Int) = x\n}\nclass Wiring : Base() {\n    fun wire() = factory(73)\n}\nfun top() = factory(74)";
+    assert_eq!(wired(decl, "x", &[call]), ["74"]);
+    let extension =
+        "fun Base.factory(x: Int) = x\nfun Base.wire() = factory(75)\nfun top() = factory(76)";
+    assert_eq!(wired(decl, "x", &[extension]), ["76"]);
+    let unrelated = "class Wiring : Base() {\n    fun wire() = factory(77)\n}";
+    assert_eq!(wired(decl, "x", &[unrelated]), ["77"]);
+}
+
+#[test]
+fn gutter_click_ignores_a_call_reaching_an_inherited_member_in_the_same_file() {
+    let app = "fun factory(x: Int) = x\nopen class Base {\n    fun factory(x: Int) = x\n}\nclass Wiring : Base() {\n    fun wire() = factory(73)\n}\n";
+    assert_eq!(dive(&[("App.kt", app)]), None);
 }
