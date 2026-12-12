@@ -1055,6 +1055,7 @@ fn imports(root: Node, src: &str) -> Vec<Import> {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Callee {
     pub(super) tiers: Vec<Vec<(String, String)>>,
+    pub(super) explicit_import: bool,
     pub(super) qualifier_guard: Option<(String, String)>,
     pub(super) shape: Option<Shape>,
 }
@@ -1152,20 +1153,21 @@ fn named(plain: bool, ident: Node, src: &str, shape: Option<Shape>) -> Option<Ca
             (package.to_owned(), name.to_owned())
         })
         .collect::<Vec<_>>();
-    let tiers = if explicit.is_empty() {
-        vec![
-            vec![(package(root, src).to_owned(), name.to_owned())],
-            imports
-                .iter()
-                .filter(|i| i.star)
-                .map(|i| (i.path.to_owned(), name.to_owned()))
-                .collect(),
-        ]
-    } else {
-        vec![explicit]
-    };
+    let explicit_import = !explicit.is_empty();
+    let mut tiers = vec![
+        vec![(package(root, src).to_owned(), name.to_owned())],
+        imports
+            .iter()
+            .filter(|i| i.star)
+            .map(|i| (i.path.to_owned(), name.to_owned()))
+            .collect(),
+    ];
+    if explicit_import {
+        tiers.insert(0, explicit);
+    }
     Some(Callee {
         tiers,
+        explicit_import,
         shape,
         qualifier_guard: None,
     })
@@ -1198,6 +1200,7 @@ fn package_qualified(callee: Node, src: &str, shape: Option<Shape>) -> Option<Ca
     let (package, name) = full.rsplit_once('.')?;
     Some(Callee {
         tiers: vec![vec![(package.to_owned(), name.to_owned())]],
+        explicit_import: false,
         qualifier_guard: Some(guard),
         shape,
     })

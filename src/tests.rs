@@ -2205,3 +2205,23 @@ fn imported_classes_hide_only_calls_they_can_take() {
         .is_empty()
     );
 }
+
+#[test]
+fn explicit_import_competes_with_applicable_lower_tiers() {
+    let app =
+        "package a\nimport b.other as make\nfun make(x: Int) = x\nfun wire() = factory(make(42))";
+    let factory = "package a\nfun factory(x: Any) = x";
+    for (other, place) in [
+        ("fun other(x: String) = x", at("App.kt", 3, 21)),
+        ("fun other() = 0", at("App.kt", 2, 4)),
+    ] {
+        assert_eq!(
+            dive(&[
+                ("Factory.kt", factory),
+                ("App.kt", app),
+                ("Other.kt", &format!("package b\n{other}"))
+            ]),
+            place
+        );
+    }
+}

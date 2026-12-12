@@ -210,11 +210,32 @@ impl Wiring {
                 }
             }
         }
-        for tier in &callee.tiers {
+        for (index, tier) in callee.tiers.iter().enumerate() {
             let matching = found
                 .iter()
                 .filter(|(package, name, ..)| tier.iter().any(|(p, n)| p == package && n == name))
                 .collect::<Vec<_>>();
+            if index == 0 && callee.explicit_import {
+                if tier.iter().any(|(p, n)| {
+                    !matching
+                        .iter()
+                        .any(|(package, name, ..)| p == package && n == name)
+                }) {
+                    return None;
+                }
+                if matching.iter().any(|(_, _, _, _, fits)| *fits)
+                    && found.iter().any(|(package, name, _, _, fits)| {
+                        *fits
+                            && !tier.iter().any(|(p, n)| p == package && n == name)
+                            && callee.tiers[1..]
+                                .iter()
+                                .flatten()
+                                .any(|(p, n)| p == package && n == name)
+                    })
+                {
+                    return None;
+                }
+            }
             if matching
                 .iter()
                 .all(|(_, _, _, function, fits)| *function && !fits)
