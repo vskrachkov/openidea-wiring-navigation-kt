@@ -556,7 +556,7 @@ pub(super) struct Handoff {
     pub(super) callee: Callee,
     pub(super) arg: Arg,
     pub(super) path: String,
-    pub(super) call: (u32, u32),
+    pub(super) call: (usize, usize),
     pub(super) hops: usize,
     pub(super) via_tests: bool,
     pub(super) route: Vec<Step>,
@@ -567,7 +567,7 @@ pub(super) struct Handoff {
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Step {
     pub(super) caller: String,
-    pub(super) call: (u32, u32),
+    pub(super) call: (usize, usize),
     pub(super) callee: (String, u32, u32),
 }
 
@@ -585,6 +585,10 @@ fn handoffs(function: Node, name: &str, src: &str, path: &str, hops: usize) -> V
             && let Some(arguments) = argument.parent()
             && let Some(call) = arguments.parent().filter(|n| n.kind() == "call_expression")
             && let Some(callee) = call.named_child(0)
+            && let call = call
+                .parent()
+                .filter(|outer| takes_trailing_lambda(call) && head(*outer) == call)
+                .unwrap_or(call)
             && reaches(node, function, name, src)
             && let Some(callee) = match callee.kind() {
                 "navigation_expression" => package_qualified(callee, src, shape(call, src)),
@@ -600,12 +604,11 @@ fn handoffs(function: Node, name: &str, src: &str, path: &str, hops: usize) -> V
                 _ => None,
             }
         {
-            let at = start(call, src);
             out.push(Handoff {
                 callee,
                 arg,
                 path: path.into(),
-                call: (at.line, at.character),
+                call: (call.start_byte(), call.end_byte()),
                 hops,
                 via_tests: false,
                 route: vec![],
@@ -751,7 +754,7 @@ pub(super) fn argument_for(
     root: Node,
     src: &str,
     path: &str,
-    at: (u32, u32),
+    at: (usize, usize),
     callee: &Factory,
     outer: &Outer,
     receiver: bool,
@@ -759,23 +762,9 @@ pub(super) fn argument_for(
     let index = callee.params.iter().position(|p| {
         outer.function == callee.name && p.position == Position::new(outer.line, outer.character)
     })?;
-    let mut call = None;
-    let mut cursor = root.walk();
-    'walk: loop {
-        let node = cursor.node();
-        if start(node, src) == Position::new(at.0, at.1) && called(node).is_some() {
-            call = Some(node);
-            break;
-        }
-        if cursor.goto_first_child() {
-            continue;
-        }
-        while !cursor.goto_next_sibling() {
-            if !cursor.goto_parent() {
-                break 'walk;
-            }
-        }
-    }
+    let call = root
+        .named_descendant_for_byte_range(at.0, at.1)
+        .filter(|node| node.byte_range() == (at.0..at.1) && called(*node).is_some());
     let target = |value: Node, src: &str, path: &str, container: String| Target {
         dive: callee_of(value, src, receiver),
         pass: pass_through(value, src),

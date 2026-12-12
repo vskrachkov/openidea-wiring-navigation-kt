@@ -2030,3 +2030,22 @@ fn recursive_deep_dive_takes_a_passed_along_argument_back_through_every_handoff(
         [at("App.kt", 0, 46).unwrap()]
     );
 }
+
+#[test]
+fn handoff_tracks_the_exact_invocation() {
+    let handle = "fun handle(x: Int) = x\n";
+    let nested = "fun step(p: (Int) -> Int = ::handle) = inner(7, p)(99)\nfun inner(x: Int, p: (Int) -> Int = { it }): (Int) -> Int = { p(x) }\n";
+    assert_eq!(
+        recursive_dive(&[("Handle.kt", handle), ("App.kt", nested)]),
+        at("App.kt", 0, 45)
+    );
+}
+
+#[test]
+fn handoff_includes_the_trailing_lambda() {
+    let app = "fun step(p: (Int) -> Int = ::handle) = inner(p) { 7 }\nfun inner(p: (Int) -> Int, v: () -> Int) = p(7)\n";
+    assert_eq!(
+        recursive_dive(&[("Handle.kt", "fun handle(x: Int) = x"), ("App.kt", app)]),
+        at("App.kt", 1, 45)
+    );
+}
