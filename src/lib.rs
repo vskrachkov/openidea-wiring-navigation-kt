@@ -307,15 +307,13 @@ impl Wiring {
             .into_iter()
             .map(|t| (t.via_tests || in_tests(&t.call, &root), t))
             .collect::<Vec<_>>();
-        sort(&mut targets);
         let mut hidden = false;
         if host::setting_bool("showOnlyProductionTargets").unwrap_or(true) {
             hidden = targets.iter().any(|(test, _)| *test);
             targets.retain(|(test, _)| !test);
         }
         targets.retain(|(_, t)| t.rivals.as_ref().is_none_or(|r| r.fits(project, &t.call)));
-        let mut seen = BTreeSet::new();
-        targets.retain(|(_, t)| seen.insert((t.path.clone(), t.pos.line, t.pos.character)));
+        dedup(&mut targets);
         Ok((targets, hidden))
     }
 
@@ -365,13 +363,15 @@ impl Wiring {
                 let expanded = (!wired.is_empty()).then(|| {
                     let mut visited = visited.clone();
                     visited.insert(outer);
-                    wired
+                    let mut expanded = wired
                         .into_iter()
                         .flat_map(|(test, mut outer)| {
                             outer.hops += target.hops + 1;
                             self.expand(project, (test, outer), hops, &visited, memo)
                         })
-                        .collect::<Vec<_>>()
+                        .collect::<Vec<_>>();
+                    dedup(&mut expanded);
+                    expanded
                 });
                 memo.expansions.insert(key, expanded.clone());
                 expanded
@@ -409,6 +409,13 @@ impl Wiring {
         }
         shared
     }
+}
+
+/// Sorts targets, production ones first, and keeps one per location.
+fn dedup(targets: &mut Vec<(bool, Target)>) {
+    sort(targets);
+    let mut seen = BTreeSet::new();
+    targets.retain(|(_, t)| seen.insert((t.path.clone(), t.pos.line, t.pos.character)));
 }
 
 fn sort(targets: &mut [(bool, Target)]) {
@@ -660,14 +667,12 @@ impl Plugin for Wiring {
             &param,
             hops,
         )?;
-        let mut seen = BTreeSet::new();
         let mut memo = Memo::default();
         let mut targets = targets
             .into_iter()
             .flat_map(|target| self.expand(&project, target, hops, &BTreeSet::new(), &mut memo))
-            .filter(|(_, t)| seen.insert((t.path.clone(), t.pos.line, t.pos.character)))
             .collect::<Vec<_>>();
-        sort(&mut targets);
+        dedup(&mut targets);
         if let Some((path, line, character)) = self.shared_implementation(&project, &targets, hops)
         {
             host::open_location(&path, line, character)?;

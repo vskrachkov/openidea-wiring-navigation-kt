@@ -1867,3 +1867,69 @@ fn factory_parameter_types_are_qualified_by_explicit_imports() {
         ["List<a.Widget>", "c.Gadget", "b.Widget"]
     );
 }
+
+#[test]
+fn recursive_deep_dive_keeps_one_target_per_location_at_each_level() {
+    let mut app = String::new();
+    for level in 1..=5 {
+        let callee = if level == 1 {
+            "factory".to_string()
+        } else {
+            format!("w{}", level - 1)
+        };
+        app += &format!(
+            "fun w{level}(x: Int) {{\n{}}}\n",
+            format!("    {callee}(x)\n").repeat(8)
+        );
+    }
+    app += "fun wire() {\n    w5(1)\n}\n";
+    let mock = MockHost::install();
+    let factory = "/project/src/main/kotlin/Factory.kt";
+    let app_path = "/project/src/main/kotlin/App.kt";
+    let files = [
+        (factory, "fun factory(x: Int) = x\n".to_string()),
+        (app_path, app),
+    ];
+    for (path, src) in &files {
+        mock.add_file(path, src);
+    }
+    mock.on_search(move |query, _| {
+        Ok(TextSearch {
+            matches: files
+                .iter()
+                .filter(|(_, src)| src.contains(&query.pattern))
+                .map(|(path, _)| TextMatch {
+                    location: Location {
+                        path: path.to_string(),
+                        range: Range::new(Position::new(0, 0), Position::new(0, 0)),
+                    },
+                    line: String::new(),
+                })
+                .collect(),
+            limit_hit: false,
+        })
+    });
+    let mut plugin = Wiring::default();
+    let project = mock.invocation().project().unwrap();
+    let (targets, _) = plugin
+        .wirings(
+            &project,
+            factory,
+            Position::new(0, 12),
+            "factory",
+            "x",
+            MAX_HOPS,
+        )
+        .unwrap();
+    let mut memo = Memo::default();
+    for target in targets {
+        plugin.expand(&project, target, MAX_HOPS, &BTreeSet::new(), &mut memo);
+    }
+    assert!(!memo.expansions.is_empty());
+    assert!(
+        memo.expansions
+            .values()
+            .flatten()
+            .all(|expanded| expanded.len() == 1)
+    );
+}
