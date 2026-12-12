@@ -2071,3 +2071,19 @@ fn forwarded_default_keeps_the_vararg_array() {
         ["xs"]
     );
 }
+
+#[test]
+fn conflicting_qualified_argument_type_rules_out_an_overload() {
+    let mock = MockHost::install().with_capabilities(&["project.read", "lsp:kotlin-lsp"]);
+    mock.set_language_server_response(
+        "kotlin-lsp",
+        "intellij/expressionType",
+        &DATABASE_TYPE.replace("Database", "b.Widget"),
+    );
+    let rivals = Rivals {
+        args: vec![(Position::new(4, 16), Position::new(4, 24))],
+        chosen: vec!["a.Widget".into()],
+        others: vec![vec!["Any".into()]],
+    };
+    assert!(!rivals.fits(&mock.invocation().project().unwrap(), APP_PATH));
+}
