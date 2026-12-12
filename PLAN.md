@@ -1,11 +1,11 @@
 # Kotlin Wiring Navigation for OpenIDEA — Plan
 
-Port of the factory-wiring part of `ideaPlugins/wiring-navigation-plugin` (IntelliJ) to OpenIDEA.
+Kotlin factory-wiring navigation for OpenIDEA.
 gRPC/proto navigation is out of scope.
 
 ## Platform facts that shape the design
 
-- OpenIDEA is a Rust/Tauri IDE, not the IntelliJ Platform. Plugins are a `plugin.toml` manifest plus a
+- OpenIDEA is a Rust/Tauri IDE. Plugins are a `plugin.toml` manifest plus a
   WebAssembly component (`wasm32-wasip2`), written with the Rust SDK `openidea-plugin`. Installed IDE: 0.1.59, plugin API 1.22.
 - No PSI and no Kotlin Analysis API. Kotlin semantics live in `kotlin-lsp`, and plugins may **not** send
   `textDocument/*` or `workspace/*` requests to it (only a server's custom methods).
@@ -41,7 +41,7 @@ The original `wire#pkg.Fn#a#` alias scheme also assumed an arbitrary prefix matc
 
 The acceptance check passes, so the gutter action becomes the navigation path. The timings cover the small fixture only.
 
-**Real-project timing.** On `letyshops/notification-service` (541 `.kt` files, 1.8 MB), the v0.1.59 host indexed the project in 146 ms. Computing a file's gutter actions took under 6 ms. A click took 11–39 ms to reach its chooser or target. `ConnectDatabase.settings` listed all 9 app wirings in 39 ms.
+**Real-project timing.** On a real service project (541 `.kt` files, 1.8 MB), the v0.1.59 host indexed the project in 146 ms. Computing a file's gutter actions took under 6 ms. A click took 11–39 ms to reach its chooser or target. `ConnectDatabase.settings` listed all 9 app wirings in 39 ms.
 
 **Overload gap found there.** `StoreNotificationStep(db: Database)` and `StoreNotificationStep(store: suspend …)` both take one argument, so each positional call such as `StoreNotificationStep(db)` is listed under both parameters. Arity and named arguments cannot tell these apart.
 
@@ -61,27 +61,27 @@ The release component grew from 165,325 to 3,748,460 bytes when the grammar was 
 
 The v0.1.59 plugin host loaded the compiled tree-sitter component and returned the same five target lists shown above. In one debug-host run, indexing took 6.04 ms for the first fixture file and 0.25 ms and 0.16 ms for the next two. These timings include host overhead and cover only the small fixture files.
 
-## Roadmap from the IntelliJ plugin's history
+## Roadmap
 
-### Phase 1 — Core wiring navigation (≈ `3a044f0`)
+### Phase 1 — Core wiring navigation
 - Parse top-level `fun` declarations (package, parameters, defaults) and call expressions (named/positional args, imports).
-- Resolve and display all call-site targets through the gutter action. Use positional arguments (`78eee98`), imported calls (`8bea8f5`),
-  fully qualified calls (`9bb6aad`), overloads by arity (`1f95737`, weakened).
-- Unit tests against `MockHost` and pure parser tests, ported from `FactoryParameterLineMarkerProviderTest.kt` scenarios.
+- Resolve and display all call-site targets through the gutter action. Use positional arguments, imported calls,
+  fully qualified calls, overloads by arity.
+- Unit tests against `MockHost` and pure parser tests.
 
-### Phase 2 — Tooltip (≈ `3a044f0`)
-- The gutter action's tooltip is the IntelliJ text, "Navigate to factory wiring argument". A custom gutter icon is not needed; the host's `navigate` glyph stays.
+### Phase 2 — Tooltip
+- The gutter action's tooltip is "Navigate to factory wiring argument". A custom gutter icon is not needed; the host's `navigate` glyph stays.
 
-### Phase 3 — Test-source filtering & settings (≈ `c312ed2`, `98b88bd`, `ee4f4e4`, `0476da0`)
+### Phase 3 — Test-source filtering & settings
 - `contributes.settings` page: "Show only production targets" (default on). Done.
 - OpenIDEA gives plugins no test-source roots, so a call site is a test when the folder after a `src` segment starts with `test` or ends with `Test` (`src/test`, `src/integrationTest`, `src/jvmTest`, `src/testFixtures`). The setting is read on each click, so no refresh is needed.
 - With the setting off, test targets follow production ones and their rows end with "· test". If only test call sites exist, the notice points at the setting.
-- Chooser rows as in the IntelliJ popup: concise argument (whitespace collapsed, lambdas as `{ a -> … }`, 48 chars), then `Container.fn() · File.kt:line`. Done.
+- Chooser rows: concise argument (whitespace collapsed, lambdas as `{ a -> … }`, 48 chars), then `Container.fn() · File.kt:line`. Done.
 
-### Phase 4 — Default parameter values (≈ `e641446`, `b7ed880`)
+### Phase 4 — Default parameter values
 - Include the default expression when a call omits the argument. Done: it is listed once, classified by the omitting call sites (production wins), and its row reads `Factory() · Factory.kt:line`.
 
-### Phase 5 — Deep-dive (≈ `8fd75ee`, `fa683ab`, `c20842a`, `664a826`, `082a9be`, `5e3740c`)
+### Phase 5 — Deep-dive
 - Done. A call, `::ref`, single-call lambda or same-file `val` initializer leading to one project
   top-level function opens that function when every visible target reaches it. Resolution is
   syntactic: explicit imports, then the call's package, then star imports; any declaration of the
@@ -92,12 +92,12 @@ The v0.1.59 plugin host loaded the compiled tree-sitter component and returned t
   still jump, so a scope function such as `with(c)` whose receiver has the name opens the wrong one. Later: confirm with kotlin-lsp `textDocument/definition`
   to cover those and inherited members.
 
-### Phase 6 — Function values (≈ `5e54d5a`, `4b9a525`)
+### Phase 6 — Function values
 - Done. When a top-level function's parameter `p: (A) -> B = ::fn` defaults to a reference to
   `fn`, `fn`'s parameters also list the positional arguments of `p(...)` and `p.invoke(...)` calls
   in that function's body. Calls where a local declaration hides `p` are skipped.
 
-### Phase 7 — Recursive deep-dive (≈ `e5fa299` … `b731601`, `5248f93`, `7c962a9`) — Done
+### Phase 7 — Recursive deep-dive — Done
 - Setting "Recursive deep dive", off by default. When on, up to 5 hops shared by:
   - pass-through: an argument that is a parameter of its own top-level factory (directly or via `val`s) is
     replaced by the arguments wired to that parameter, filtered by the test-source setting at each level;
@@ -108,9 +108,9 @@ The v0.1.59 plugin host loaded the compiled tree-sitter component and returned t
 - Cycles stop where they come back. Pass-along needs the receiving function to resolve to exactly one
   declaration, so overloaded receivers are not followed.
 
-### Phase 8 — Packaging (≈ `857f146`, `5c6dfe3`)
-- The plugin stays private: no GitHub release, no marketplace listing, nothing published.
-- Local only: `openidea-plugin build`, then a local `.oiplugin` package checked with `openidea-plugin check`.
+### Phase 8 — Packaging
+- The source is public on GitHub. No release or marketplace listing yet.
+- Local packaging: `openidea-plugin build`, then a local `.oiplugin` package checked with `openidea-plugin check`.
 
-### Dropped
-- gRPC/proto navigation, IntelliJ settings configurable, popup renderer/grouping/labels, K2 Analysis API caching.
+### Out of scope
+- gRPC/proto navigation, a custom gutter icon, chooser grouping.
