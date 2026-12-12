@@ -2136,3 +2136,12 @@ fn value_qualifiers_block_package_handoffs() {
         );
     }
 }
+
+#[test]
+fn private_factory_finds_local_arguments_without_a_project_search() {
+    let app = "private fun build(x: Int) = x\nfun wire() = build(7)";
+    assert_eq!(
+        dive_counting(&[("App.kt", app)], 0, false),
+        (at("App.kt", 1, 19), 0)
+    );
+}

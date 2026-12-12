@@ -260,25 +260,29 @@ impl Wiring {
             .ok_or(Error::Stale)?;
         let fun = overloads.remove(index);
         let root = project.root()?;
-        let mut files = Vec::new();
-        for candidate in candidate_paths(project, name)? {
-            let source = project.read_file(&candidate)?;
+        let files = if fun.private {
+            BTreeSet::from([path.to_owned()])
+        } else {
+            candidate_paths(project, name)?
+        };
+        let mut members = fun.private;
+        for candidate in &files {
+            if members {
+                break;
+            }
+            let source = project.read_file(candidate)?;
             let tree = self.parser.parse(&source, None).ok_or(Error::Cancelled)?;
-            files.push((candidate, source, tree));
+            members = declares_member(tree.root_node(), &source, name);
         }
-        let members = files
-            .iter()
-            .any(|(_, source, tree)| declares_member(tree.root_node(), source, name));
         let mut targets = Vec::new();
         let mut handoffs = VecDeque::new();
         let mut imported = HashMap::new();
-        for (candidate, source, tree) in files
-            .iter()
-            .filter(|(c, ..)| sees(c, path, &root) && (!fun.private || c == path))
-        {
+        for candidate in files.iter().filter(|c| sees(c, path, &root)) {
+            let source = project.read_file(candidate)?;
+            let tree = self.parser.parse(&source, None).ok_or(Error::Cancelled)?;
             handoffs.extend(collect(
                 tree.root_node(),
-                source,
+                &source,
                 candidate,
                 &fun,
                 slot,
