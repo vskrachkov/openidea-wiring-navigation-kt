@@ -1,6 +1,6 @@
 # Kotlin Wiring Navigation for OpenIDEA
 
-OpenIDEA plugin that adds gutter navigation for plain Kotlin factory/wiring functions. It is a port of the factory-wiring part of an IntelliJ IDEA plugin of the same name.
+OpenIDEA plugin that adds gutter navigation for plain Kotlin factory/wiring functions.
 
 The plugin is meant for Kotlin projects that wire dependencies through top-level functions instead of a DI framework. Each parameter of a top-level function gets a gutter action, "Navigate to factory wiring argument", that leads to the argument wired into that parameter at its call sites.
 
@@ -79,7 +79,6 @@ OpenIDEA plugins have no PSI or Kotlin Analysis API, so resolution is syntactic.
 - Deep-dive keeps the list instead of jumping when the name has several declarations (overloads, a class or a property), when the target is a private declaration in another file, or inside extension functions, classes with supertypes, or lambdas for parameters with a receiver type.
 - Same-named factories in different files, and receivers behind a `typealias`, are not told apart.
 - Constructors, member functions, local functions and Java call sites are not supported.
-- gRPC/proto navigation from the IntelliJ plugin is not ported.
 
 ## Requirements
 
