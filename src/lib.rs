@@ -8,7 +8,7 @@ use tree_sitter::Parser;
 
 mod kotlin;
 use kotlin::{
-    Callee, Handoff, Rivals, Target, chained, collect, factories, handed_over,
+    Callee, Handoff, Rivals, Target, chained, collect, factories, handed_over, slots,
     top_level_declarations,
 };
 
@@ -135,26 +135,42 @@ impl Wiring {
             for path in candidate_paths(project, name).ok()? {
                 let src = project.read_file(&path).ok()?;
                 let tree = self.parser.parse(&src, None)?;
+                let functions = factories(tree.root_node(), &src, &path);
                 for d in top_level_declarations(tree.root_node(), &src) {
                     if d.private && path != from {
                         continue;
                     }
+                    let fits = callee.shape.as_ref().is_none_or(|shape| {
+                        functions
+                            .iter()
+                            .find(|f| f.at == d.position)
+                            .is_none_or(|f| shape.fits(&slots(&f.params)))
+                    });
                     found.insert((
                         d.package.to_owned(),
                         d.name.to_owned(),
                         (path.clone(), d.position.line, d.position.character),
                         d.function,
+                        fits,
                     ));
                 }
             }
         }
         for tier in &callee.tiers {
-            let mut matching = found.iter().filter(|(package, name, _, _)| {
-                tier.iter().any(|(p, n)| p == package && n == name)
-            });
-            if let Some((_, _, place, function)) = matching.next() {
-                return (*function && matching.next().is_none()).then(|| place.clone());
+            let matching = found
+                .iter()
+                .filter(|(package, name, ..)| tier.iter().any(|(p, n)| p == package && n == name))
+                .collect::<Vec<_>>();
+            if matching
+                .iter()
+                .all(|(_, _, _, function, fits)| *function && !fits)
+            {
+                continue;
             }
+            return match matching.as_slice() {
+                [(_, _, place, true, true)] => Some(place.clone()),
+                _ => None,
+            };
         }
         None
     }

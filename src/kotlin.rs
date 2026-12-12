@@ -64,6 +64,7 @@ pub(super) struct Parameter<'a> {
 pub(super) struct Factory<'a> {
     node: Node<'a>,
     pub(super) name: &'a str,
+    pub(super) at: Position,
     path: &'a str,
     src: &'a str,
     package: &'a str,
@@ -128,6 +129,7 @@ pub(super) fn factories<'a>(root: Node<'a>, src: &'a str, path: &'a str) -> Vec<
         out.push(Factory {
             node: fun,
             name: unquoted(name, src),
+            at: start(name, src),
             path,
             src,
             package,
@@ -289,6 +291,79 @@ fn called(node: Node) -> Option<Node> {
     }
 }
 
+/// The names a call gives its arguments, in order, and whether it passes a trailing lambda.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(super) struct Shape {
+    names: Vec<Option<String>>,
+    lambda: bool,
+}
+
+fn shape(call: Node, src: &str) -> Option<Shape> {
+    let (args, lambda) = arguments(call)?;
+    Some(Shape {
+        names: args
+            .into_iter()
+            .map(|(name, _)| name.map(|n| unquoted(n, src).to_owned()))
+            .collect(),
+        lambda: lambda.is_some(),
+    })
+}
+
+/// A parameter as a call sees it: its name, and whether an argument for it may be left out.
+pub(super) struct Slot<'a> {
+    name: &'a str,
+    optional: bool,
+    vararg: bool,
+}
+
+pub(super) fn slots<'a>(params: &[Parameter<'a>]) -> Vec<Slot<'a>> {
+    params
+        .iter()
+        .map(|p| Slot {
+            name: p.name,
+            optional: p.default.is_some(),
+            vararg: p.vararg,
+        })
+        .collect()
+}
+
+impl Shape {
+    /// Whether a function with these parameters accepts the call by arity and names.
+    pub(super) fn fits(&self, slots: &[Slot]) -> bool {
+        let vararg = slots.iter().position(|s| s.vararg);
+        let mut filled = vec![false; slots.len()];
+        let mut fill = |index: usize| match filled.get_mut(index) {
+            Some(f) if !*f => {
+                *f = true;
+                true
+            }
+            _ => false,
+        };
+        for (i, name) in self.names.iter().enumerate() {
+            let index = match name {
+                None => vararg.filter(|v| i >= *v).unwrap_or(i),
+                Some(name) => match slots.iter().position(|s| s.name == name) {
+                    Some(index) => index,
+                    None => return false,
+                },
+            };
+            if Some(index) != vararg && !fill(index) {
+                return false;
+            }
+        }
+        if self.lambda {
+            let last = slots.len().checked_sub(1);
+            if last.is_none() || last == vararg || !fill(last.unwrap_or(0)) {
+                return false;
+            }
+        }
+        slots
+            .iter()
+            .zip(&filled)
+            .all(|(s, f)| *f || s.optional || s.vararg)
+    }
+}
+
 fn bind<'a>(call: Node<'a>, src: &str, fun: &Factory) -> Option<Vec<(usize, Node<'a>)>> {
     let mut values = vec![None; fun.params.len()];
     let mut order = Vec::new();
@@ -439,7 +514,8 @@ fn handoffs(function: Node, name: &str, src: &str, path: &str, hops: usize) -> V
             && let Some(call) = arguments.parent().filter(|n| n.kind() == "call_expression")
             && let Some(callee) = call.named_child(0)
             && reaches(node, function, name, src)
-            && let Some(callee) = named(callee.kind() == "identifier", callee, src)
+            && let Some(callee) =
+                named(callee.kind() == "identifier", callee, src, shape(call, src))
             && let Some(arg) = match parts.as_slice() {
                 [] => arguments
                     .named_children(&mut arguments.walk())
@@ -507,11 +583,9 @@ pub(super) fn handed_over<'a>(
     hops: usize,
     out: &mut Vec<Target>,
 ) -> Option<(Position, Vec<Handoff>)> {
-    let function = factories(root, src, path).into_iter().find(|f| {
-        f.node
-            .child_by_field_name("name")
-            .is_some_and(|id| start(id, src) == at)
-    })?;
+    let function = factories(root, src, path)
+        .into_iter()
+        .find(|f| f.at == at)?;
     let vararg = function.params.iter().position(|p| p.vararg);
     let param = match arg {
         Arg::Named(name) => function.params.iter().find(|p| p.name == name)?,
@@ -740,6 +814,7 @@ fn imports(root: Node, src: &str) -> Vec<Import> {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Callee {
     pub(super) tiers: Vec<Vec<(String, String)>>,
+    pub(super) shape: Option<Shape>,
 }
 
 const MAX_UNWRAP: usize = 8;
@@ -766,11 +841,11 @@ fn callee_of(value: Node, src: &str, receiver: bool) -> Option<Callee> {
             }
             "call_expression" => {
                 let callee = head(node).named_child(0)?;
-                return named(callee.kind() == "identifier", callee, src);
+                return named(callee.kind() == "identifier", callee, src, shape(node, src));
             }
             "callable_reference" => {
                 let reference = node.named_child(0)?;
-                return named(node.named_child_count() == 1, reference, src);
+                return named(node.named_child_count() == 1, reference, src, None);
             }
             "identifier" => val_initializer(node, src)?,
             _ => return None,
@@ -805,7 +880,7 @@ fn shadowed(ident: Node, src: &str) -> bool {
     })
 }
 
-fn named(plain: bool, ident: Node, src: &str) -> Option<Callee> {
+fn named(plain: bool, ident: Node, src: &str, shape: Option<Shape>) -> Option<Callee> {
     if !plain || ident.kind() != "identifier" {
         return None;
     }
@@ -838,7 +913,7 @@ fn named(plain: bool, ident: Node, src: &str) -> Option<Callee> {
     } else {
         vec![explicit]
     };
-    Some(Callee { tiers })
+    Some(Callee { tiers, shape })
 }
 
 /// The function the top-level function declared at a position hands over to: what its single

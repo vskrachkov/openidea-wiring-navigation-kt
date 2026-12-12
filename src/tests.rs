@@ -1656,3 +1656,31 @@ fn call_with_explicit_type_arguments_is_wired() {
     let calls = "fun a() = factory<String>(\"ok\")\nfun b() = factory<String>(x = \"named\")\nfun c() = factory<Int>(1 + 2)";
     assert_eq!(wired(decl, "x", &[calls]), ["\"ok\"", "\"named\"", "1 + 2"]);
 }
+
+#[test]
+fn function_not_taking_the_call_arguments_is_not_opened() {
+    let own = "fun listOf(): List<Int> = emptyList()\n";
+    let app = "fun wire() = factory(listOf(3))\n";
+    assert_eq!(
+        dive(&[
+            ("Factory.kt", "fun factory(x: List<Int>) = x\n"),
+            ("Own.kt", own),
+            ("App.kt", app)
+        ]),
+        at("App.kt", 0, 21)
+    );
+}
+
+#[test]
+fn function_taking_the_call_arguments_by_name_and_default_is_opened() {
+    let own = "fun build(a: Int, b: Int = 0, vararg c: Int): List<Int> = emptyList()\n";
+    let app = "fun wire() = factory(build(b = 1, a = 2))\n";
+    assert_eq!(
+        dive(&[
+            ("Factory.kt", "fun factory(x: List<Int>) = x\n"),
+            ("Own.kt", own),
+            ("App.kt", app)
+        ]),
+        at("Own.kt", 0, 4)
+    );
+}
