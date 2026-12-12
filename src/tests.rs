@@ -2170,3 +2170,38 @@ fn comparison_syntax_accepts_qualified_types_and_comments() {
     let calls = "fun a() = factory<kotlin.Int>(1)\nfun b() = factory<Int>(/* why */ 2)\nfun c() = factory<List<Int?>>(listOf(3))";
     assert_eq!(wired(decl, "x", &[calls]), ["1", "2", "listOf(3)"]);
 }
+
+#[test]
+fn imported_classes_hide_only_calls_they_can_take() {
+    let decl = "package a\nfun make(x: Any) = x";
+    let call = "package a\nimport b.Model as make\nfun wire() = make(42)";
+    for model in [
+        "annotation class Model(val x: Int)",
+        "interface Model {\n companion object {\n operator fun invoke(x: Int) = x\n }\n}",
+        "class Model private constructor() {\n companion object {\n operator fun invoke(x: Int) = x\n }\n}",
+    ] {
+        assert!(
+            wired(decl, "x", &[call, &format!("package b\n{model}")]).is_empty(),
+            "{model}"
+        );
+    }
+    assert_eq!(
+        wired(
+            decl,
+            "x",
+            &[call, "package b\nclass Model private constructor(x: Int)"]
+        ),
+        ["42"]
+    );
+    assert!(
+        wired(
+            "package a\nfun make(x: () -> Int) = x",
+            "x",
+            &[
+                "package a\nimport b.Task as make\nfun wire() = make { 42 }",
+                "package b\nfun interface Task {\n fun run(): Int\n}"
+            ]
+        )
+        .is_empty()
+    );
+}

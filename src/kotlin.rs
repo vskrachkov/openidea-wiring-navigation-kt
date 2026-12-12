@@ -1478,34 +1478,83 @@ pub(super) fn callables<'a>(
             .find(|f| f.at == at)
             .map(|f| vec![slots(&f.params)]),
         "class_declaration" => {
-            let abstract_ = declaration
+            let body = child(declaration, "class_body");
+            let mut lists = Vec::new();
+            if let Some(companion) = body.and_then(|b| child(b, "companion_object")) {
+                if child(companion, "delegation_specifiers").is_some() {
+                    return None;
+                }
+                if let Some(body) = child(companion, "class_body") {
+                    for method in body
+                        .named_children(&mut body.walk())
+                        .filter(|n| n.kind() == "function_declaration" && !is_private(*n, src))
+                    {
+                        if method
+                            .child_by_field_name("name")
+                            .is_some_and(|n| unquoted(n, src) == "invoke")
+                            && child(method, "modifiers").is_some_and(|m| {
+                                text(m, src)
+                                    .split_whitespace()
+                                    .any(|w| w == "operator" || w == "override")
+                            })
+                        {
+                            lists.push(parameter_slots(
+                                child(method, "function_value_parameters"),
+                                "parameter",
+                                src,
+                            ));
+                        }
+                    }
+                }
+            }
+            if declaration
+                .children(&mut declaration.walk())
+                .any(|n| n.kind() == "fun")
+            {
+                lists.push(vec![Slot {
+                    name: "",
+                    optional: false,
+                    vararg: false,
+                }]);
+            }
+            if declaration
                 .children(&mut declaration.walk())
                 .any(|n| n.kind() == "interface")
                 || child(declaration, "modifiers").is_some_and(|m| {
                     text(m, src)
                         .split_whitespace()
-                        .any(|w| matches!(w, "abstract" | "sealed" | "enum" | "annotation"))
-                });
-            if abstract_ {
-                return Some(vec![]);
+                        .any(|w| matches!(w, "abstract" | "sealed" | "enum"))
+                })
+            {
+                return Some(lists);
             }
-            let primary = child(declaration, "primary_constructor")
-                .map(|c| parameter_slots(child(c, "class_parameters"), "class_parameter", src));
-            let secondary = child(declaration, "class_body")
-                .map(|body| {
+            let primary = child(declaration, "primary_constructor");
+            let secondary = body
+                .into_iter()
+                .flat_map(|body| {
                     body.named_children(&mut body.walk())
                         .filter(|n| n.kind() == "secondary_constructor")
-                        .map(|c| {
-                            parameter_slots(child(c, "function_value_parameters"), "parameter", src)
-                        })
                         .collect::<Vec<_>>()
                 })
-                .unwrap_or_default();
-            let mut constructors = primary.into_iter().chain(secondary).collect::<Vec<_>>();
-            if constructors.is_empty() {
-                constructors.push(vec![]);
+                .collect::<Vec<_>>();
+            if primary.is_none() && secondary.is_empty() {
+                lists.push(vec![]);
             }
-            Some(constructors)
+            if let Some(c) = primary.filter(|n| !is_private(*n, src)) {
+                lists.push(parameter_slots(
+                    child(c, "class_parameters"),
+                    "class_parameter",
+                    src,
+                ));
+            }
+            for c in secondary.into_iter().filter(|n| !is_private(*n, src)) {
+                lists.push(parameter_slots(
+                    child(c, "function_value_parameters"),
+                    "parameter",
+                    src,
+                ));
+            }
+            Some(lists)
         }
         _ => None,
     }
