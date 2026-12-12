@@ -103,8 +103,8 @@ openidea-plugin link
 To make an installable package:
 
 ```sh
-openidea-plugin pack . --out dist/lety.wiring-navigation-0.1.0.oiplugin
-openidea-plugin check dist/lety.wiring-navigation-0.1.0.oiplugin
+openidea-plugin pack . --out dist/vskrachkov.wiring-navigation-0.1.0.oiplugin
+openidea-plugin check dist/vskrachkov.wiring-navigation-0.1.0.oiplugin
 ```
 
 ## License

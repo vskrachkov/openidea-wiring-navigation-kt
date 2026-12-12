@@ -1,4 +1,4 @@
-id = "lety.wiring-navigation"
+id = "vskrachkov.wiring-navigation"
 name = "Kotlin Wiring Navigation"
 description = "Navigate from a Kotlin factory parameter to its wired argument."
 version = "0.1.0"
