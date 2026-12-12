@@ -1776,3 +1776,24 @@ fn default_reference_wires_only_the_overload_its_function_type_takes() {
     let alias = "fun step(p: Handler = ::handle) = p(\"false\")\n";
     assert!(wired(handle, "s", &[alias]).is_empty());
 }
+
+#[test]
+fn recursive_deep_dive_stops_at_a_function_returning_a_lambda_with_a_receiver() {
+    let app = "class C {\n    fun value() = \"member\"\n}\nfun value() = \"top\"\nfun provider(): C.() -> String = { value() }\nfun wire() = factory(provider())\n";
+    assert_eq!(
+        recursive_dive(&[
+            ("Factory.kt", "fun factory(x: C.() -> String) = x\n"),
+            ("App.kt", app)
+        ]),
+        at("App.kt", 4, 4)
+    );
+}
+
+#[test]
+fn val_holding_a_lambda_with_a_receiver_stays_on_the_argument() {
+    let app = "class C {\n    fun value() = \"member\"\n}\nfun value() = \"top\"\nval provider: C.() -> String = { value() }\nfun wire() = factory(provider)\n";
+    assert_eq!(
+        dive(&[("Factory.kt", "fun factory(x: Any) = x\n"), ("App.kt", app)]),
+        at("App.kt", 5, 21)
+    );
+}

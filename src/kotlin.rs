@@ -170,7 +170,11 @@ fn reference_shape(ty: Option<Node>) -> Option<Shape> {
 }
 
 fn has_receiver(param: Node) -> bool {
-    let mut ty = param.named_child(param.named_child_count().saturating_sub(1));
+    takes_receiver(param.named_child(param.named_child_count().saturating_sub(1)))
+}
+
+/// Whether a type is a function type with a receiver.
+fn takes_receiver(mut ty: Option<Node>) -> bool {
     while let Some(n) = ty.filter(|n| matches!(n.kind(), "nullable_type" | "parenthesized_type")) {
         ty = n.named_child(0);
     }
@@ -858,7 +862,7 @@ const MAX_UNWRAP: usize = 8;
 
 /// The top-level function an argument resolves to when it is a call, a callable reference, a
 /// lambda whose body is a single call, or a `val` in the same file initialized with one of those.
-fn callee_of(value: Node, src: &str, receiver: bool) -> Option<Callee> {
+fn callee_of(value: Node, src: &str, mut receiver: bool) -> Option<Callee> {
     if implicit_receiver(value) {
         return None;
     }
@@ -884,7 +888,16 @@ fn callee_of(value: Node, src: &str, receiver: bool) -> Option<Callee> {
                 let reference = node.named_child(0)?;
                 return named(node.named_child_count() == 1, reference, src, None);
             }
-            "identifier" => val_initializer(node, src)?,
+            "identifier" => {
+                receiver |= binding_of(node, src).is_some_and(|(_, _, binding)| {
+                    matches!(binding, Binding::Value(Some(property)) if takes_receiver(
+                        child(property, "variable_declaration")
+                            .and_then(|v| v.named_child(v.named_child_count().saturating_sub(1)))
+                            .filter(|n| n.kind() != "identifier"),
+                    ))
+                });
+                val_initializer(node, src)?
+            }
             _ => return None,
         };
     }
@@ -992,6 +1005,12 @@ pub(super) fn chained(root: Node, src: &str, position: Position) -> Option<Calle
             && n.child_by_field_name("name")
                 .is_some_and(|id| start(id, src) == position)
     })?;
+    let returns = function
+        .named_children(&mut function.walk())
+        .skip_while(|n| n.kind() != "function_value_parameters")
+        .skip(1)
+        .find(|n| !n.is_extra())
+        .filter(|n| n.kind() != "function_body");
     let body = only(child(function, "function_body")?)?;
     let expression = if body.kind() == "block" {
         let statement = only(body).filter(|n| n.kind() == "return_expression")?;
@@ -1002,7 +1021,7 @@ pub(super) fn chained(root: Node, src: &str, position: Position) -> Option<Calle
     } else {
         body
     };
-    callee_of(expression, src, false)
+    callee_of(expression, src, takes_receiver(returns))
 }
 
 /// The nearest declaration an identifier reads, with the scope declaring it, when it is in the same
