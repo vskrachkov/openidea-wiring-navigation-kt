@@ -8,8 +8,8 @@ use tree_sitter::Parser;
 
 mod kotlin;
 use kotlin::{
-    Callee, Handoff, Rivals, Shape, Target, callables, chained, collect, declares_member,
-    factories, handed_over, slots, takes, top_level_declarations,
+    Callee, Handoff, Rivals, Shape, Step, Target, argument_for, callables, chained, collect,
+    declares_member, factories, handed_over, slots, takes, top_level_declarations,
 };
 
 struct Wiring {
@@ -262,7 +262,6 @@ impl Wiring {
                 },
             ));
         }
-        let mut visited = HashMap::new();
         while let Some(handoff) = handoffs.pop_front() {
             if handoff.hops >= hops {
                 continue;
@@ -272,6 +271,16 @@ impl Wiring {
             else {
                 continue;
             };
+            let step = Step {
+                caller: handoff.path.clone(),
+                call: handoff.call,
+                callee: (inner.clone(), line, character),
+            };
+            if handoff.route.contains(&step) {
+                continue;
+            }
+            let mut route = handoff.route.clone();
+            route.push(step);
             let Ok(source) = project.read_file(&inner) else {
                 continue;
             };
@@ -279,7 +288,7 @@ impl Wiring {
                 continue;
             };
             let mut found = Vec::new();
-            let Some((receiving, next)) = handed_over(
+            let Some((_, next)) = handed_over(
                 tree.root_node(),
                 &source,
                 &inner,
@@ -293,15 +302,19 @@ impl Wiring {
                 continue;
             };
             let via_tests = handoff.via_tests || in_tests(&handoff.path, &root);
-            let key = (inner.clone(), receiving.line, receiving.character);
-            if visited
-                .get(&key)
-                .is_none_or(|was_via_tests| *was_via_tests && !via_tests)
-            {
-                visited.insert(key, via_tests);
-                targets.extend(found.into_iter().map(|t| Target { via_tests, ..t }));
-                handoffs.extend(next.into_iter().map(|h| Handoff { via_tests, ..h }));
+            let receiver = fun.params[slot].receiver;
+            for target in found {
+                let target = self.along(project, target, &route, receiver);
+                targets.push(Target {
+                    via_tests,
+                    ..target
+                });
             }
+            handoffs.extend(next.into_iter().map(|h| Handoff {
+                via_tests,
+                route: route.clone(),
+                ..h
+            }));
         }
         let mut targets = targets
             .into_iter()
@@ -315,6 +328,55 @@ impl Wiring {
         targets.retain(|(_, t)| t.rivals.as_ref().is_none_or(|r| r.fits(project, &t.call)));
         dedup(&mut targets);
         Ok((targets, hidden))
+    }
+
+    /// A target found along a route of handoffs, with each parameter of a function on the route it
+    /// passes along replaced by what the call handing the value to that function supplies.
+    fn along(
+        &mut self,
+        project: &Project,
+        mut target: Target,
+        route: &[Step],
+        receiver: bool,
+    ) -> Target {
+        for step in route.iter().rev() {
+            let Some(outer) = target.pass.clone().filter(|_| target.path == step.callee.0) else {
+                break;
+            };
+            let supplied = (|| {
+                let src = project.read_file(&step.callee.0).ok()?;
+                let tree = self.parser.parse(&src, None)?;
+                let callee = factories(tree.root_node(), &src, &step.callee.0)
+                    .into_iter()
+                    .find(|f| f.at == Position::new(step.callee.1, step.callee.2))?;
+                let caller = project.read_file(&step.caller).ok()?;
+                let caller_tree = self.parser.parse(&caller, None)?;
+                argument_for(
+                    caller_tree.root_node(),
+                    &caller,
+                    &step.caller,
+                    step.call,
+                    &callee,
+                    &outer,
+                    receiver,
+                )
+            })();
+            match supplied {
+                None => break,
+                Some(None) => {
+                    target.pass = None;
+                    break;
+                }
+                Some(Some(next)) => {
+                    target = Target {
+                        hops: target.hops,
+                        via_tests: target.via_tests,
+                        ..next
+                    }
+                }
+            }
+        }
+        target
     }
 
     /// The arguments a target stands for: when it only passes a parameter of its own factory

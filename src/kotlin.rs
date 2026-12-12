@@ -59,7 +59,7 @@ pub(super) struct Parameter<'a> {
     default: Option<Node<'a>>,
     ty: Option<Node<'a>>,
     pub(super) type_text: &'a str,
-    receiver: bool,
+    pub(super) receiver: bool,
     pub(super) vararg: bool,
 }
 pub(super) struct Factory<'a> {
@@ -556,8 +556,19 @@ pub(super) struct Handoff {
     pub(super) callee: Callee,
     pub(super) arg: Arg,
     pub(super) path: String,
+    pub(super) call: (u32, u32),
     pub(super) hops: usize,
     pub(super) via_tests: bool,
+    pub(super) route: Vec<Step>,
+}
+
+/// A call that handed a function value over: the file and position of the call, and the place of
+/// the function it calls.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct Step {
+    pub(super) caller: String,
+    pub(super) call: (u32, u32),
+    pub(super) callee: (String, u32, u32),
 }
 
 fn handoffs(function: Node, name: &str, src: &str, path: &str, hops: usize) -> Vec<Handoff> {
@@ -589,12 +600,15 @@ fn handoffs(function: Node, name: &str, src: &str, path: &str, hops: usize) -> V
                 _ => None,
             }
         {
+            let at = start(call, src);
             out.push(Handoff {
                 callee,
                 arg,
                 path: path.into(),
+                call: (at.line, at.character),
                 hops,
                 via_tests: false,
+                route: vec![],
             });
         }
     });
@@ -729,6 +743,59 @@ fn supplied<'c, 'f>(
         }
     }
     None
+}
+
+/// What the call at a position supplies for a parameter of the function it calls: nothing to say
+/// when the parameter is not one of that function's, and no target when the call supplies nothing.
+pub(super) fn argument_for(
+    root: Node,
+    src: &str,
+    path: &str,
+    at: (u32, u32),
+    callee: &Factory,
+    outer: &Outer,
+    receiver: bool,
+) -> Option<Option<Target>> {
+    let index = callee.params.iter().position(|p| {
+        outer.function == callee.name && p.position == Position::new(outer.line, outer.character)
+    })?;
+    let mut call = None;
+    let mut cursor = root.walk();
+    'walk: loop {
+        let node = cursor.node();
+        if start(node, src) == Position::new(at.0, at.1) && called(node).is_some() {
+            call = Some(node);
+            break;
+        }
+        if cursor.goto_first_child() {
+            continue;
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                break 'walk;
+            }
+        }
+    }
+    let target = |value: Node, src: &str, path: &str, container: String| Target {
+        dive: callee_of(value, src, receiver),
+        pass: pass_through(value, src),
+        hops: 0,
+        via_tests: false,
+        rivals: None,
+        path: path.into(),
+        call: path.into(),
+        pos: start(value, src),
+        label: concise(text(value, src)),
+        container,
+    };
+    Some(
+        call.and_then(|call| bind(call, src, callee))
+            .and_then(|bound| supplied(&bound, callee, index))
+            .map(|value| match value {
+                Ok(value) => target(value, src, path, container(value, src, path)),
+                Err(value) => target(value, callee.src, callee.path, format!("{}()", callee.name)),
+            }),
+    )
 }
 
 pub(super) fn collect(

@@ -1949,3 +1949,84 @@ fn default_passing_another_parameter_takes_that_argument_of_each_call() {
         ["5", "6"]
     );
 }
+
+fn recursive_rows(files: &[(&str, &str)]) -> Vec<(String, u32, u32)> {
+    let mut rows = vec![];
+    for i in 0.. {
+        let mock = MockHost::install();
+        mock.set_setting("recursiveDeepDive", "true");
+        let files = files
+            .iter()
+            .map(|(path, src)| (format!("/project/src/main/kotlin/{path}"), src.to_string()))
+            .collect::<Vec<_>>();
+        for (path, src) in &files {
+            mock.add_file(path, src);
+        }
+        let (decl_path, decl) = files[0].clone();
+        mock.on_search(move |query, _| {
+            Ok(TextSearch {
+                matches: files
+                    .iter()
+                    .filter(|(_, src)| src.contains(&query.pattern))
+                    .map(|(path, _)| TextMatch {
+                        location: Location {
+                            path: path.clone(),
+                            range: Range::new(Position::new(0, 0), Position::new(0, 0)),
+                        },
+                        line: String::new(),
+                    })
+                    .collect(),
+                limit_hit: false,
+            })
+        });
+        let mut plugin = Wiring::default();
+        let action = plugin
+            .gutter_actions(&Document {
+                path: decl_path,
+                language: "kotlin".into(),
+                version: 1,
+                text: decl,
+            })
+            .remove(0);
+        mock.answer_next_prompt(Some(&[&i.to_string()]));
+        if plugin
+            .run_command("navigate", &mock.invocation(), action.argument.as_deref())
+            .is_err()
+        {
+            break;
+        }
+        let opened = mock.opened_locations().pop().unwrap();
+        if rows.contains(&opened) {
+            break;
+        }
+        rows.push(opened);
+    }
+    rows
+}
+
+#[test]
+fn recursive_deep_dive_takes_a_passed_along_argument_from_the_call_that_handed_the_value_over() {
+    let app = "fun step(p: (Int) -> Int = ::handle) = inner(7, p)\nfun other(x: Int) = x\nfun unrelated() = inner(99, ::other)\nfun inner(x: Int, p: (Int) -> Int) = p(x)\n";
+    assert_eq!(
+        recursive_rows(&[("Handle.kt", "fun handle(x: Int) = x\n"), ("App.kt", app)]),
+        [at("App.kt", 0, 45).unwrap()]
+    );
+}
+
+#[test]
+fn recursive_deep_dive_keeps_each_route_handing_the_value_to_the_same_function() {
+    let app = "fun one(p: (Int) -> Int = ::handle) = inner(7, p)\nfun two(p: (Int) -> Int = ::handle) = inner(8, p)\nfun inner(x: Int, p: (Int) -> Int) = p(x)\n";
+    assert_eq!(
+        recursive_rows(&[("Handle.kt", "fun handle(x: Int) = x\n"), ("App.kt", app)]),
+        [at("App.kt", 0, 44).unwrap(), at("App.kt", 1, 44).unwrap()]
+    );
+}
+
+#[test]
+fn recursive_deep_dive_takes_a_passed_along_argument_back_through_every_handoff() {
+    let app = "fun step(p: (Int) -> Int = ::handle) = middle(5, p)\nfun middle(y: Int, q: (Int) -> Int) = inner(y, q)\nfun inner(x: Int, p: (Int) -> Int) = p(x)\nfun unrelated() = middle(98, ::handle)\nfun other() = inner(99, ::handle)\n";
+    assert_eq!(
+        recursive_rows(&[("Handle.kt", "fun handle(x: Int) = x\n"), ("App.kt", app)]),
+        [at("App.kt", 0, 46).unwrap()]
+    );
+}
