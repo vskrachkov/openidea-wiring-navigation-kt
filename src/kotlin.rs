@@ -1015,6 +1015,7 @@ fn imports(root: Node, src: &str) -> Vec<Import> {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Callee {
     pub(super) tiers: Vec<Vec<(String, String)>>,
+    pub(super) qualifier_guard: Option<(String, String)>,
     pub(super) shape: Option<Shape>,
 }
 
@@ -1123,7 +1124,11 @@ fn named(plain: bool, ident: Node, src: &str, shape: Option<Shape>) -> Option<Ca
     } else {
         vec![explicit]
     };
-    Some(Callee { tiers, shape })
+    Some(Callee {
+        tiers,
+        shape,
+        qualifier_guard: None,
+    })
 }
 
 /// A function named by its package, as in `a.b.name`, unless the first name is a value in scope.
@@ -1140,12 +1145,20 @@ fn package_qualified(callee: Node, src: &str, shape: Option<Shape>) -> Option<Ca
         }
     }
     let (full, first) = path(callee, src)?;
-    if shadowed(first, src) {
+    let root = scopes(first).last()?.0;
+    let first_name = unquoted(first, src);
+    if shadowed(first, src)
+        || imports(root, src)
+            .iter()
+            .any(|i| !i.star && i.alias == first_name)
+    {
         return None;
     }
+    let guard = (package(root, src).to_owned(), first_name.to_owned());
     let (package, name) = full.rsplit_once('.')?;
     Some(Callee {
         tiers: vec![vec![(package.to_owned(), name.to_owned())]],
+        qualifier_guard: Some(guard),
         shape,
     })
 }

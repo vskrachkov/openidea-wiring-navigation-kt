@@ -2113,3 +2113,26 @@ fn explicit_type_arguments_select_only_matching_generic_arity() {
     assert_eq!(wired(decl, "one", &calls), ["7"]);
     assert_eq!(wired(decl, "two", &calls), ["9"]);
 }
+
+#[test]
+fn value_qualifiers_block_package_handoffs() {
+    let handle = "package a\nfun handle(x: Int) = x";
+    let inner = "package b\nfun inner(p: (Int) -> Int) = p(99)";
+    for (import, value) in [
+        ("import vals.b", "package vals\nobject b"),
+        ("", "package a\nclass b"),
+        ("", "package a\nval b = Owner()"),
+    ] {
+        let step =
+            format!("package a\n{import}\nfun step(p: (Int) -> Int = ::handle) = b.inner(p)");
+        assert_eq!(
+            recursive_dive(&[
+                ("Handle.kt", handle),
+                ("Step.kt", &step),
+                ("Inner.kt", inner),
+                ("Value.kt", value)
+            ]),
+            None
+        );
+    }
+}

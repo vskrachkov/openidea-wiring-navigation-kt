@@ -137,9 +137,41 @@ impl Wiring {
         })
     }
 
+    /// Whether a visible value or classifier may own the first segment of a qualified name.
+    fn package_value(&mut self, project: &Project, package: &str, name: &str, from: &str) -> bool {
+        let mut lookup = || -> Option<bool> {
+            let root = project.root().ok()?;
+            for path in candidate_paths(project, name).ok()? {
+                if !sees(from, &path, &root) {
+                    continue;
+                }
+                let src = project.read_file(&path).ok()?;
+                let tree = self.parser.parse(&src, None)?;
+                if top_level_declarations(tree.root_node(), &src)
+                    .iter()
+                    .any(|d| {
+                        !d.function
+                            && d.package == package
+                            && d.name == name
+                            && (!d.private || path == from)
+                    })
+                {
+                    return Some(true);
+                }
+            }
+            Some(false)
+        };
+        lookup().unwrap_or(true)
+    }
+
     /// The project top-level function a callee names, when the first lookup tier that finds a
     /// declaration visible from the caller's file finds exactly that one function.
     fn declaration(&mut self, project: &Project, callee: &Callee, from: &str) -> Option<Place> {
+        if let Some((package, name)) = &callee.qualifier_guard
+            && self.package_value(project, package, name, from)
+        {
+            return None;
+        }
         let names = callee
             .tiers
             .iter()
