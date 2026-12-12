@@ -2087,3 +2087,20 @@ fn conflicting_qualified_argument_type_rules_out_an_overload() {
     };
     assert!(!rivals.fits(&mock.invocation().project().unwrap(), APP_PATH));
 }
+
+#[test]
+fn incomplete_import_lookup_hides_the_factory() {
+    let mock = MockHost::install();
+    mock.on_search(|_, _| {
+        Ok(TextSearch {
+            matches: vec![],
+            limit_hit: true,
+        })
+    });
+    assert!(Wiring::default().imported_takes(
+        &mock.invocation().project().unwrap(),
+        "b.Model",
+        APP_PATH,
+        None
+    ));
+}

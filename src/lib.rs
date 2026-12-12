@@ -108,20 +108,20 @@ impl Wiring {
     ) -> bool {
         let (package, name) = qualified.rsplit_once('.').unwrap_or(("", qualified));
         let Ok(paths) = candidate_paths(project, name) else {
-            return false;
+            return true;
         };
         let Ok(root) = project.root() else {
-            return false;
+            return true;
         };
         paths.into_iter().any(|path| {
             if !sees(from, &path, &root) {
                 return false;
             }
             let Ok(src) = project.read_file(&path) else {
-                return false;
+                return true;
             };
             let Some(tree) = self.parser.parse(&src, None) else {
-                return false;
+                return true;
             };
             top_level_declarations(tree.root_node(), &src)
                 .iter()
@@ -253,11 +253,7 @@ impl Wiring {
                 &mut targets,
                 &mut |import, shape| {
                     *imported
-                        .entry((
-                            import.to_owned(),
-                            shape.cloned(),
-                            in_tests(candidate, &root),
-                        ))
+                        .entry((import.to_owned(), shape.cloned(), candidate.clone()))
                         .or_insert_with(|| self.imported_takes(project, import, candidate, shape))
                 },
             ));
