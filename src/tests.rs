@@ -1649,3 +1649,10 @@ fn imported_backticked_factory_is_wired() {
     let qualified = "package c\n\nfun wire() = a.`build value`(8)";
     assert_eq!(wired(decl, "x", &[qualified]), ["8"]);
 }
+
+#[test]
+fn call_with_explicit_type_arguments_is_wired() {
+    let decl = "fun <T> factory(x: T) = x";
+    let calls = "fun a() = factory<String>(\"ok\")\nfun b() = factory<String>(x = \"named\")\nfun c() = factory<Int>(1 + 2)";
+    assert_eq!(wired(decl, "x", &[calls]), ["\"ok\"", "\"named\"", "1 + 2"]);
+}

@@ -231,39 +231,86 @@ fn container(node: Node, src: &str, path: &str) -> String {
     }
 }
 
-fn bind<'a>(call: Node<'a>, src: &str, fun: &Factory) -> Option<Vec<(usize, Node<'a>)>> {
-    let mut values = vec![None; fun.params.len()];
-    let mut order = Vec::new();
-    let vararg = fun.params.iter().position(|p| p.vararg);
+type Arguments<'t> = (Vec<(Option<Node<'t>>, Node<'t>)>, Option<Node<'t>>);
+
+/// The arguments of a call as written, each with its name when it has one, and its trailing lambda.
+fn arguments(call: Node) -> Option<Arguments> {
+    if let Some((_, value)) = generic_call(call) {
+        return Some((vec![(None, value)], None));
+    }
+    let mut values = Vec::new();
     if let Some(args) = child(head(call), "value_arguments") {
-        for (i, arg) in args
+        for arg in args
             .named_children(&mut args.walk())
             .filter(|n| n.kind() == "value_argument")
-            .enumerate()
         {
             let mut parts = arg
                 .named_children(&mut arg.walk())
                 .filter(|n| !n.is_extra())
                 .collect::<Vec<_>>();
             let value = parts.pop()?;
-            let index = match parts.as_slice() {
-                [] => vararg.filter(|v| i >= *v).unwrap_or(i),
-                [name] => fun
-                    .params
-                    .iter()
-                    .position(|p| p.name == unquoted(*name, src))?,
+            values.push(match parts.as_slice() {
+                [] => (None, value),
+                [name] => (Some(*name), value),
                 _ => return None,
-            };
-            if Some(index) == vararg {
-                continue;
-            }
-            if values.get_mut(index)?.replace(value).is_some() {
-                return None;
-            }
-            order.push(index);
+            });
         }
     }
-    if let Some(lambda) = child(call, "annotated_lambda") {
+    Some((values, child(call, "annotated_lambda")))
+}
+
+/// A call with explicit type arguments and a single positional argument, which the grammar reads
+/// as `(name < Type) > (argument)`: the called name and the argument.
+fn generic_call(node: Node) -> Option<(Node, Node)> {
+    fn operands<'t>(node: Node<'t>, operator: &str) -> Option<(Node<'t>, Node<'t>)> {
+        let parts = node.children(&mut node.walk()).collect::<Vec<_>>();
+        match parts.as_slice() {
+            [left, op, right] if node.kind() == "binary_expression" && op.kind() == operator => {
+                Some((*left, *right))
+            }
+            _ => None,
+        }
+    }
+    let (left, argument) = operands(node, ">")?;
+    let (callee, ty) = operands(left, "<")?;
+    let value = (argument.kind() == "parenthesized_expression"
+        && argument.named_child_count() == 1)
+        .then(|| argument.named_child(0))??;
+    (matches!(callee.kind(), "identifier" | "navigation_expression") && ty.kind() == "identifier")
+        .then_some((callee, value))
+}
+
+/// The called expression of a call, unless the call only takes a trailing lambda for an outer one.
+fn called(node: Node) -> Option<Node> {
+    if node.kind() == "call_expression" && !takes_trailing_lambda(node) {
+        head(node).named_child(0)
+    } else {
+        generic_call(node).map(|(callee, _)| callee)
+    }
+}
+
+fn bind<'a>(call: Node<'a>, src: &str, fun: &Factory) -> Option<Vec<(usize, Node<'a>)>> {
+    let mut values = vec![None; fun.params.len()];
+    let mut order = Vec::new();
+    let vararg = fun.params.iter().position(|p| p.vararg);
+    let (args, lambda) = arguments(call)?;
+    for (i, (name, value)) in args.into_iter().enumerate() {
+        let index = match name {
+            None => vararg.filter(|v| i >= *v).unwrap_or(i),
+            Some(name) => fun
+                .params
+                .iter()
+                .position(|p| p.name == unquoted(name, src))?,
+        };
+        if Some(index) == vararg {
+            continue;
+        }
+        if values.get_mut(index)?.replace(value).is_some() {
+            return None;
+        }
+        order.push(index);
+    }
+    if let Some(lambda) = lambda {
         let last = fun.params.len().checked_sub(1)?;
         if Some(last) == vararg || values[last].replace(lambda).is_some() {
             return None;
@@ -587,9 +634,7 @@ pub(super) fn collect(
     let mut cursor = root.walk();
     loop {
         let node = cursor.node();
-        if node.kind() == "call_expression"
-            && !takes_trailing_lambda(node)
-            && let Some(callee) = head(node).named_child(0)
+        if let Some(callee) = called(node)
             && (callee.kind() == "identifier"
                 && names.contains(unquoted(callee, src))
                 && !shadowed(callee, src)
