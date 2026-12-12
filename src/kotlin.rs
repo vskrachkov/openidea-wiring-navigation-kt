@@ -704,6 +704,33 @@ fn takes_trailing_lambda(call: Node) -> bool {
         .is_some_and(|outer| outer.kind() == "call_expression" && head(outer).id() == call.id())
 }
 
+/// What a call supplies for a parameter: its argument there, or else the default, followed while
+/// the default only passes along another parameter of the same call.
+fn supplied<'c, 'f>(
+    bound: &[(usize, Node<'c>)],
+    fun: &Factory<'f>,
+    slot: usize,
+) -> Option<Result<Node<'c>, Node<'f>>> {
+    let mut index = slot;
+    for _ in 0..=fun.params.len() {
+        if let Some(&(_, value)) = bound.iter().find(|(i, _)| *i == index) {
+            return Some(Ok(value));
+        }
+        let default = fun.params[index].default?;
+        let passed = pass_through(default, fun.src).and_then(|outer| {
+            fun.params.iter().position(|p| {
+                outer.function == fun.name
+                    && p.position == Position::new(outer.line, outer.character)
+            })
+        });
+        match passed {
+            Some(next) => index = next,
+            None => return Some(Err(default)),
+        }
+    }
+    None
+}
+
 pub(super) fn collect(
     root: Node,
     src: &str,
@@ -796,8 +823,8 @@ pub(super) fn collect(
                         .is_some_and(|root| shadowed(root, src)))
             && let Some(bound) = bind(node, src, fun)
             && let Some((target, pos, label, container, dive, pass)) =
-                match bound.iter().find(|(i, _)| *i == slot) {
-                    Some(&(_, value)) => Some((
+                match supplied(&bound, fun, slot) {
+                    Some(Ok(value)) => Some((
                         path.to_owned(),
                         start(value, src),
                         concise(text(value, src)),
@@ -805,16 +832,15 @@ pub(super) fn collect(
                         callee_of(value, src, fun.params[slot].receiver),
                         pass_through(value, src),
                     )),
-                    None => fun.params[slot].default.map(|value| {
-                        (
-                            fun.path.to_owned(),
-                            start(value, fun.src),
-                            concise(text(value, fun.src)),
-                            format!("{}()", fun.name),
-                            callee_of(value, fun.src, fun.params[slot].receiver),
-                            pass_through(value, fun.src),
-                        )
-                    }),
+                    Some(Err(value)) => Some((
+                        fun.path.to_owned(),
+                        start(value, fun.src),
+                        concise(text(value, fun.src)),
+                        format!("{}()", fun.name),
+                        callee_of(value, fun.src, fun.params[slot].receiver),
+                        pass_through(value, fun.src),
+                    )),
+                    None => None,
                 }
         {
             let types = |f: &Factory, b: &[(usize, Node)]| {

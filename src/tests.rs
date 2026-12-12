@@ -1933,3 +1933,19 @@ fn recursive_deep_dive_keeps_one_target_per_location_at_each_level() {
             .all(|expanded| expanded.len() == 1)
     );
 }
+
+#[test]
+fn default_passing_another_parameter_takes_that_argument_of_each_call() {
+    let decl = "fun handle(x: Int, y: Int = x) = x + y";
+    let calls = "fun a() = handle(99, 42)\nfun b() = handle(7)";
+    assert_eq!(wired(decl, "y", &[calls]), ["42", "7"]);
+    let chained = "fun handle(x: Int, y: Int = x, z: Int = y) = x + y + z";
+    assert_eq!(
+        wired(
+            chained,
+            "z",
+            &["fun c() = handle(5)\nfun d() = handle(5, 6)"]
+        ),
+        ["5", "6"]
+    );
+}
