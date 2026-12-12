@@ -13,8 +13,12 @@ fn unquoted<'a>(node: Node, source: &'a str) -> &'a str {
 }
 
 fn qualified(name: &str) -> String {
+    let mut quoted = false;
     name.chars()
-        .filter(|c| !c.is_whitespace() && *c != '`')
+        .filter(|c| {
+            quoted ^= *c == '`';
+            *c != '`' && (quoted || !c.is_whitespace())
+        })
         .collect()
 }
 
@@ -536,13 +540,14 @@ pub(super) fn collect(
     let own = package(root, src) == fun.package;
     let mut starred = false;
     let mut imported_elsewhere = false;
-    for import in imports(root, src) {
+    let imports = imports(root, src);
+    for import in &imports {
         if import.star {
             starred |= import.path == fun.package;
         } else if import.path == full {
-            names.insert(import.alias);
+            names.insert(import.alias.as_str());
         } else {
-            imported_elsewhere |= import.alias == fun.name && imports_function(import.path);
+            imported_elsewhere |= import.alias == fun.name && imports_function(&import.path);
         }
     }
     let declared_here = || {
@@ -663,22 +668,22 @@ pub(super) fn collect(
     }
 }
 
-struct Import<'a> {
-    path: &'a str,
-    alias: &'a str,
+struct Import {
+    path: String,
+    alias: String,
     star: bool,
 }
 
-fn imports<'a>(root: Node, src: &'a str) -> Vec<Import<'a>> {
+fn imports(root: Node, src: &str) -> Vec<Import> {
     root.named_children(&mut root.walk())
         .filter(|n| n.kind() == "import")
         .filter_map(|import| {
-            let path = text(child(import, "qualified_identifier")?, src);
+            let path = qualified(text(child(import, "qualified_identifier")?, src));
             Some(Import {
-                path,
                 alias: child(import, "identifier")
-                    .map(|n| unquoted(n, src))
-                    .unwrap_or_else(|| path.rsplit('.').next().unwrap_or(path)),
+                    .map(|n| unquoted(n, src).to_owned())
+                    .unwrap_or_else(|| path.rsplit('.').next().unwrap_or(&path).to_owned()),
+                path,
                 star: import.children(&mut import.walk()).any(|n| n.kind() == "*"),
             })
         })
@@ -772,7 +777,7 @@ fn named(plain: bool, ident: Node, src: &str) -> Option<Callee> {
         .iter()
         .filter(|i| !i.star && i.alias == name)
         .map(|i| {
-            let (package, name) = i.path.rsplit_once('.').unwrap_or(("", i.path));
+            let (package, name) = i.path.rsplit_once('.').unwrap_or(("", &i.path));
             (package.to_owned(), name.to_owned())
         })
         .collect::<Vec<_>>();

@@ -1640,3 +1640,12 @@ fn recursive_deep_dive_looks_up_each_passed_through_parameter_once() {
     assert_eq!(opened, at("App.kt", 31, 7));
     assert!(searches <= 10, "{searches} searches");
 }
+
+#[test]
+fn imported_backticked_factory_is_wired() {
+    let decl = "package a\n\nfun `build value`(x: Int) = x";
+    let call = "package c\n\nimport a.`build value`\n\nfun wire() = `build value`(7)";
+    assert_eq!(wired(decl, "x", &[call]), ["7"]);
+    let qualified = "package c\n\nfun wire() = a.`build value`(8)";
+    assert_eq!(wired(decl, "x", &[qualified]), ["8"]);
+}
