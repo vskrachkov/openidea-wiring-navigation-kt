@@ -727,11 +727,11 @@ fn supplied<'c, 'f>(
     bound: &[(usize, Node<'c>)],
     fun: &Factory<'f>,
     slot: usize,
-) -> Option<Result<Node<'c>, Node<'f>>> {
+) -> Option<(Result<Node<'c>, Node<'f>>, bool)> {
     let mut index = slot;
     for _ in 0..=fun.params.len() {
         if let Some(&(_, value)) = bound.iter().find(|(i, _)| *i == index) {
-            return Some(Ok(value));
+            return Some((Ok(value), fun.params[index].receiver));
         }
         let default = fun.params[index].default?;
         let passed = pass_through(default, fun.src).and_then(|outer| {
@@ -741,8 +741,8 @@ fn supplied<'c, 'f>(
             })
         });
         match passed {
-            Some(next) => index = next,
-            None => return Some(Err(default)),
+            Some(next) if !fun.params[next].vararg => index = next,
+            _ => return Some((Err(default), fun.params[index].receiver)),
         }
     }
     None
@@ -765,24 +765,37 @@ pub(super) fn argument_for(
     let call = root
         .named_descendant_for_byte_range(at.0, at.1)
         .filter(|node| node.byte_range() == (at.0..at.1) && called(*node).is_some());
-    let target = |value: Node, src: &str, path: &str, container: String| Target {
-        dive: callee_of(value, src, receiver),
-        pass: pass_through(value, src),
-        hops: 0,
-        via_tests: false,
-        rivals: None,
-        path: path.into(),
-        call: path.into(),
-        pos: start(value, src),
-        label: concise(text(value, src)),
-        container,
-    };
+    let target =
+        |value: Node, src: &str, path: &str, container: String, supplied_receiver| Target {
+            dive: callee_of(value, src, receiver || supplied_receiver),
+            pass: pass_through(value, src),
+            hops: 0,
+            via_tests: false,
+            rivals: None,
+            path: path.into(),
+            call: path.into(),
+            pos: start(value, src),
+            label: concise(text(value, src)),
+            container,
+        };
     Some(
         call.and_then(|call| bind(call, src, callee))
             .and_then(|bound| supplied(&bound, callee, index))
-            .map(|value| match value {
-                Ok(value) => target(value, src, path, container(value, src, path)),
-                Err(value) => target(value, callee.src, callee.path, format!("{}()", callee.name)),
+            .map(|(value, supplied_receiver)| match value {
+                Ok(value) => target(
+                    value,
+                    src,
+                    path,
+                    container(value, src, path),
+                    supplied_receiver,
+                ),
+                Err(value) => target(
+                    value,
+                    callee.src,
+                    callee.path,
+                    format!("{}()", callee.name),
+                    supplied_receiver,
+                ),
             }),
     )
 }
@@ -880,20 +893,20 @@ pub(super) fn collect(
             && let Some(bound) = bind(node, src, fun)
             && let Some((target, pos, label, container, dive, pass)) =
                 match supplied(&bound, fun, slot) {
-                    Some(Ok(value)) => Some((
+                    Some((Ok(value), receiver)) => Some((
                         path.to_owned(),
                         start(value, src),
                         concise(text(value, src)),
                         container(value, src, path),
-                        callee_of(value, src, fun.params[slot].receiver),
+                        callee_of(value, src, receiver || fun.params[slot].receiver),
                         pass_through(value, src),
                     )),
-                    Some(Err(value)) => Some((
+                    Some((Err(value), receiver)) => Some((
                         fun.path.to_owned(),
                         start(value, fun.src),
                         concise(text(value, fun.src)),
                         format!("{}()", fun.name),
-                        callee_of(value, fun.src, fun.params[slot].receiver),
+                        callee_of(value, fun.src, receiver || fun.params[slot].receiver),
                         pass_through(value, fun.src),
                     )),
                     None => None,

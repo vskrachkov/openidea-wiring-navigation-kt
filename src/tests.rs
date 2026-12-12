@@ -2049,3 +2049,25 @@ fn handoff_includes_the_trailing_lambda() {
         at("App.kt", 1, 45)
     );
 }
+
+#[test]
+fn forwarded_default_keeps_the_lambda_receiver() {
+    let decl = "fun factory(f: C.() -> String, y: Any = f) = y";
+    let app = "class C { fun value() = \"member\" }\nfun value() = \"top\"\nfun wire() = factory({ value() })";
+    assert_eq!(
+        dive_from(&[("Factory.kt", decl), ("App.kt", app)], 1),
+        at("App.kt", 2, 21)
+    );
+}
+
+#[test]
+fn forwarded_default_keeps_the_vararg_array() {
+    assert_eq!(
+        wired(
+            "fun f(vararg xs: Int, y: IntArray = xs) = y",
+            "y",
+            &["fun wire() = f(1, 2)"]
+        ),
+        ["xs"]
+    );
+}
