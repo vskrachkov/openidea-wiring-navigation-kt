@@ -3,13 +3,13 @@ use openidea_plugin::{
     Error, Invocation, NotificationLevel, PickItem, Plugin, Position, Project, TextQuery, host,
     register_plugin,
 };
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use tree_sitter::Parser;
 
 mod kotlin;
 use kotlin::{
-    Callee, Handoff, Lookup, Rivals, Shape, Step, Target, argument_for, callables, chained,
-    collect, declares_member, factories, handed_over, slots, takes, top_level_declarations,
+    Callee, Handoff, Lookup, Rivals, Shape, Target, argument_for, callables, chained, collect,
+    declares_member, factories, handed_over, slots, takes, top_level_declarations,
 };
 
 struct Wiring {
@@ -61,6 +61,15 @@ type Parameter = (String, kotlin::Outer);
 struct Memo {
     wirings: BTreeMap<(Parameter, usize), Vec<(bool, Target)>>,
     expansions: BTreeMap<(Parameter, usize, BTreeSet<Parameter>), Option<Vec<(bool, Target)>>>,
+}
+
+type Receiving = (Place, kotlin::Arg);
+
+/// Declaration and subtree results shared by handoffs in one wiring search.
+#[derive(Default)]
+struct HandoffMemo {
+    declarations: HashMap<(Callee, String), Option<Place>>,
+    targets: BTreeMap<(Receiving, BTreeSet<Receiving>), Vec<Target>>,
 }
 
 const MAX_HOPS: usize = 5;
@@ -296,7 +305,7 @@ impl Wiring {
             members = declares_member(tree.root_node(), &source, name);
         }
         let mut targets = Vec::new();
-        let mut handoffs = VecDeque::new();
+        let mut handoffs = Vec::new();
         let mut imported = HashMap::new();
         for candidate in files.iter().filter(|c| sees(c, path, &root)) {
             let source = project.read_file(candidate)?;
@@ -324,59 +333,18 @@ impl Wiring {
                 },
             ));
         }
-        while let Some(handoff) = handoffs.pop_front() {
-            if handoff.hops >= hops {
-                continue;
-            }
-            let Some((inner, line, character)) =
-                self.declaration(project, &handoff.callee, &handoff.path)
-            else {
-                continue;
-            };
-            let step = Step {
-                caller: handoff.path.clone(),
-                call: handoff.call,
-                callee: (inner.clone(), line, character),
-            };
-            if handoff.route.contains(&step) {
-                continue;
-            }
-            let mut route = handoff.route.clone();
-            route.push(step);
-            let Ok(source) = project.read_file(&inner) else {
-                continue;
-            };
-            let Some(tree) = self.parser.parse(&source, None) else {
-                continue;
-            };
-            let mut found = Vec::new();
-            let Some((_, next)) = handed_over(
-                tree.root_node(),
-                &source,
-                &inner,
-                Position::new(line, character),
-                &handoff.arg,
+        let mut memo = HandoffMemo::default();
+        for handoff in handoffs {
+            targets.extend(self.follow_handoff(
+                project,
+                &root,
                 &fun,
                 slot,
-                handoff.hops + 1,
-                &mut found,
-            ) else {
-                continue;
-            };
-            let via_tests = handoff.via_tests || in_tests(&handoff.path, &root);
-            let receiver = fun.params[slot].receiver;
-            for target in found {
-                let target = self.along(project, target, &route, receiver);
-                targets.push(Target {
-                    via_tests,
-                    ..target
-                });
-            }
-            handoffs.extend(next.into_iter().map(|h| Handoff {
-                via_tests,
-                route: route.clone(),
-                ..h
-            }));
+                hops,
+                &handoff,
+                &BTreeSet::new(),
+                &mut memo,
+            ));
         }
         let mut targets = targets
             .into_iter()
@@ -392,53 +360,112 @@ impl Wiring {
         Ok((targets, hidden))
     }
 
-    /// A target found along a route of handoffs, with each parameter of a function on the route it
-    /// passes along replaced by what the call handing the value to that function supplies.
-    fn along(
+    /// The targets downstream of a handoff, translated back to this particular caller.
+    fn follow_handoff(
         &mut self,
         project: &Project,
-        mut target: Target,
-        route: &[Step],
-        receiver: bool,
-    ) -> Target {
-        for step in route.iter().rev() {
-            let Some(outer) = target.pass.clone().filter(|_| target.path == step.callee.0) else {
-                break;
+        root: &str,
+        fun: &kotlin::Factory,
+        slot: usize,
+        hops: usize,
+        handoff: &Handoff,
+        visited: &BTreeSet<Receiving>,
+        memo: &mut HandoffMemo,
+    ) -> Vec<Target> {
+        if handoff.hops >= hops {
+            return vec![];
+        }
+        let Some(place) = memo
+            .declarations
+            .entry((handoff.callee.clone(), handoff.path.clone()))
+            .or_insert_with(|| self.declaration(project, &handoff.callee, &handoff.path))
+            .clone()
+        else {
+            return vec![];
+        };
+        let receiving = (place.clone(), handoff.arg.clone());
+        if visited.contains(&receiving) {
+            return vec![];
+        }
+        let key = (receiving.clone(), visited.clone());
+        let mut targets = if let Some(found) = memo.targets.get(&key) {
+            found.clone()
+        } else {
+            let Ok(source) = project.read_file(&place.0) else {
+                return vec![];
+            };
+            let Some(tree) = self.parser.parse(&source, None) else {
+                return vec![];
+            };
+            let mut found = Vec::new();
+            if let Some((_, next)) = handed_over(
+                tree.root_node(),
+                &source,
+                &place.0,
+                Position::new(place.1, place.2),
+                &handoff.arg,
+                fun,
+                slot,
+                handoff.hops + 1,
+                &mut found,
+            ) {
+                let mut visited = visited.clone();
+                visited.insert(receiving);
+                for next in next {
+                    found.extend(
+                        self.follow_handoff(project, root, fun, slot, hops, &next, &visited, memo),
+                    );
+                }
+            }
+            let mut seen = BTreeSet::new();
+            found.retain(|t| {
+                seen.insert((
+                    t.path.clone(),
+                    t.pos.line,
+                    t.pos.character,
+                    t.hops,
+                    t.via_tests,
+                ))
+            });
+            memo.targets.insert(key, found.clone());
+            found
+        };
+        for target in &mut targets {
+            target.via_tests |= in_tests(&handoff.path, root);
+            let Some(outer) = target.pass.as_ref().filter(|_| target.path == place.0) else {
+                continue;
             };
             let supplied = (|| {
-                let src = project.read_file(&step.callee.0).ok()?;
+                let src = project.read_file(&place.0).ok()?;
                 let tree = self.parser.parse(&src, None)?;
-                let callee = factories(tree.root_node(), &src, &step.callee.0)
+                let callee = factories(tree.root_node(), &src, &place.0)
                     .into_iter()
-                    .find(|f| f.at == Position::new(step.callee.1, step.callee.2))?;
-                let caller = project.read_file(&step.caller).ok()?;
-                let caller_tree = self.parser.parse(&caller, None)?;
+                    .find(|f| f.at == Position::new(place.1, place.2))?;
+                let caller = project.read_file(&handoff.path).ok()?;
+                let tree = self.parser.parse(&caller, None)?;
                 argument_for(
-                    caller_tree.root_node(),
+                    tree.root_node(),
                     &caller,
-                    &step.caller,
-                    step.call,
+                    &handoff.path,
+                    handoff.call,
                     &callee,
-                    &outer,
-                    receiver,
+                    outer,
+                    fun.params[slot].receiver,
                 )
             })();
             match supplied {
-                None => break,
-                Some(None) => {
-                    target.pass = None;
-                    break;
-                }
                 Some(Some(next)) => {
-                    target = Target {
+                    *target = Target {
                         hops: target.hops,
                         via_tests: target.via_tests,
                         ..next
                     }
                 }
+                Some(None) => target.pass = None,
+                None => (),
             }
         }
-        target
+        targets
     }
 
     /// The arguments a target stands for: when it only passes a parameter of its own factory

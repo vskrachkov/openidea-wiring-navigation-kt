@@ -2237,3 +2237,23 @@ fn typed_default_reference_distinguishes_overloads_and_inapplicable_imports() {
     let plain = "package a\nfun step(p: (String) -> String = ::handle) = p(\"no\")";
     assert!(wired(handle, "number", &[plain]).is_empty());
 }
+
+#[test]
+fn repeated_function_value_handoffs_share_declaration_searches() {
+    let mut app = String::new();
+    for level in 0..5 {
+        let default = if level == 0 { " = ::handle" } else { "" };
+        app += &format!(
+            "fun w{level}(p: (Int) -> Int{default}) {{\n{}}}\n",
+            format!("    w{}(p)\n", level + 1).repeat(4)
+        );
+    }
+    app += "fun w5(p: (Int) -> Int) = p(7)\n";
+    let (opened, searches) = dive_counting(
+        &[("Handle.kt", "fun handle(x: Int) = x"), ("App.kt", &app)],
+        0,
+        true,
+    );
+    assert_eq!(opened, at("App.kt", 30, 28));
+    assert!(searches <= 10, "{searches} searches");
+}

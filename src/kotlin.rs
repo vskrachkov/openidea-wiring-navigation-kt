@@ -634,17 +634,6 @@ pub(super) struct Handoff {
     pub(super) path: String,
     pub(super) call: (usize, usize),
     pub(super) hops: usize,
-    pub(super) via_tests: bool,
-    pub(super) route: Vec<Step>,
-}
-
-/// A call that handed a function value over: the file and position of the call, and the place of
-/// the function it calls.
-#[derive(Clone, PartialEq, Eq)]
-pub(super) struct Step {
-    pub(super) caller: String,
-    pub(super) call: (usize, usize),
-    pub(super) callee: (String, u32, u32),
 }
 
 fn handoffs(function: Node, name: &str, src: &str, path: &str, hops: usize) -> Vec<Handoff> {
@@ -686,8 +675,6 @@ fn handoffs(function: Node, name: &str, src: &str, path: &str, hops: usize) -> V
                 path: path.into(),
                 call: (call.start_byte(), call.end_byte()),
                 hops,
-                via_tests: false,
-                route: vec![],
             });
         }
     });
