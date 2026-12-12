@@ -1797,3 +1797,22 @@ fn val_holding_a_lambda_with_a_receiver_stays_on_the_argument() {
         at("App.kt", 5, 21)
     );
 }
+
+#[test]
+fn overridable_property_initializer_is_not_followed() {
+    for modifier in ["open", "override"] {
+        let app = format!(
+            "fun top(): (String) -> String = {{ it }}\nopen class Base {{\n    {modifier} val x = top()\n    fun wire() = Factory(input = x)\n}}\n"
+        );
+        assert_eq!(
+            dive(&[("Factory.kt", DIVE_FACTORY), ("App.kt", &app)]),
+            at("App.kt", 3, 33),
+            "{modifier}"
+        );
+    }
+    let app = "fun top(): (String) -> String = { it }\nopen class Base {\n    final override val x = top()\n    fun wire() = Factory(input = x)\n}\n";
+    assert_eq!(
+        dive(&[("Factory.kt", DIVE_FACTORY), ("App.kt", app)]),
+        at("App.kt", 0, 4)
+    );
+}

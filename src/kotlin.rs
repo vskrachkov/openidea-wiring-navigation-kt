@@ -1049,7 +1049,8 @@ fn val_initializer<'t>(ident: Node<'t>, src: &str) -> Option<Node<'t>> {
         return None;
     };
     let parts = property.children(&mut property.walk()).collect::<Vec<_>>();
-    if !parts.iter().any(|n| n.kind() == "val")
+    if overridable(property, src)
+        || !parts.iter().any(|n| n.kind() == "val")
         || child(property, "getter")
             .and_then(|g| child(g, "function_body"))
             .is_some()
@@ -1062,6 +1063,25 @@ fn val_initializer<'t>(ident: Node<'t>, src: &str) -> Option<Node<'t>> {
         .skip(1)
         .find(|n| !n.is_extra())
         .copied()
+}
+
+/// Whether a member property may be overridden, so that its initializer need not be its value.
+fn overridable(property: Node, src: &str) -> bool {
+    let Some(class) = property
+        .parent()
+        .filter(|n| n.kind() == "class_body")
+        .and_then(|n| n.parent())
+    else {
+        return false;
+    };
+    let modifiers = child(property, "modifiers")
+        .map(|m| text(m, src).split_whitespace().collect::<Vec<_>>())
+        .unwrap_or_default();
+    class
+        .children(&mut class.walk())
+        .any(|n| n.kind() == "interface")
+        || modifiers.iter().any(|m| matches!(*m, "open" | "abstract"))
+        || modifiers.contains(&"override") && !modifiers.contains(&"final")
 }
 
 /// A parameter of a top-level function, by the position and names of its declaration.
