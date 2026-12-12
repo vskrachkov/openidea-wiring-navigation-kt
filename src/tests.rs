@@ -2225,3 +2225,15 @@ fn explicit_import_competes_with_applicable_lower_tiers() {
         );
     }
 }
+
+#[test]
+fn typed_default_reference_distinguishes_overloads_and_inapplicable_imports() {
+    let handle = "package a\nfun handle(number: Int) = number\nfun handle(word: String) = word";
+    let step =
+        "package a\nimport b.handle\nfun step(p: (name: String) -> String = ::handle) = p(\"no\")";
+    let other = "package b\nfun handle() = 0";
+    assert!(wired(handle, "number", &[step, other]).is_empty());
+    assert_eq!(wired(handle, "word", &[step, other]), ["\"no\""]);
+    let plain = "package a\nfun step(p: (String) -> String = ::handle) = p(\"no\")";
+    assert!(wired(handle, "number", &[plain]).is_empty());
+}
