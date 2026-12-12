@@ -164,7 +164,9 @@ impl Wiring {
                         functions
                             .iter()
                             .find(|f| f.at == d.position)
-                            .is_none_or(|f| shape.fits(&slots(&f.params)))
+                            .is_none_or(|f| {
+                                f.takes_types(shape.type_arguments) && shape.fits(&slots(&f.params))
+                            })
                     });
                     found.insert((
                         d.package.to_owned(),

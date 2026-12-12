@@ -142,6 +142,17 @@ pub(super) fn factories<'a>(root: Node<'a>, src: &'a str, path: &'a str) -> Vec<
 }
 
 impl Factory<'_> {
+    /// Whether the declaration takes this number of explicit type arguments.
+    pub(super) fn takes_types(&self, count: Option<usize>) -> bool {
+        count.is_none_or(|count| {
+            child(self.node, "type_parameters").map_or(0, |list| {
+                list.named_children(&mut list.walk())
+                    .filter(|n| n.kind() == "type_parameter")
+                    .count()
+            }) == count
+        })
+    }
+
     /// A parameter type with each name the factory's file imports explicitly replaced by the
     /// imported path.
     pub(super) fn qualified_type(&self, ty: &str) -> String {
@@ -198,6 +209,7 @@ fn reference_shape(ty: Option<Node>) -> Option<Shape> {
         .count()
         + usize::from(ty.named_child(0)?.id() != parameters.id());
     Some(Shape {
+        type_arguments: None,
         names: vec![None; count],
         lambda: false,
     })
@@ -355,13 +367,27 @@ fn called(node: Node) -> Option<Node> {
 /// The names a call gives its arguments, in order, and whether it passes a trailing lambda.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(super) struct Shape {
+    pub(super) type_arguments: Option<usize>,
     names: Vec<Option<String>>,
     lambda: bool,
+}
+
+/// The explicit type argument count, including a call parsed as a comparison.
+fn type_arguments(call: Node) -> Option<usize> {
+    if call.kind() == "binary_expression" {
+        return Some(1);
+    }
+    child(head(call), "type_arguments").map(|list| {
+        list.named_children(&mut list.walk())
+            .filter(|n| n.kind() == "type_projection")
+            .count()
+    })
 }
 
 fn shape(call: Node, src: &str) -> Option<Shape> {
     let (args, lambda) = arguments(call)?;
     Some(Shape {
+        type_arguments: type_arguments(call),
         names: args
             .into_iter()
             .map(|(name, _)| name.map(|n| unquoted(n, src).to_owned()))
@@ -426,6 +452,9 @@ impl Shape {
 }
 
 fn bind<'a>(call: Node<'a>, src: &str, fun: &Factory) -> Option<Vec<(usize, Node<'a>)>> {
+    if !fun.takes_types(type_arguments(call)) {
+        return None;
+    }
     let mut values = vec![None; fun.params.len()];
     let mut order = Vec::new();
     let vararg = fun.params.iter().position(|p| p.vararg);

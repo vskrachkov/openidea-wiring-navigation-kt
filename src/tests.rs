@@ -2104,3 +2104,12 @@ fn incomplete_import_lookup_hides_the_factory() {
         None
     ));
 }
+
+#[test]
+fn explicit_type_arguments_select_only_matching_generic_arity() {
+    let decl = "fun factory(plain: Int) = plain\nfun <T> factory(one: T) = one\nfun <A,B> factory(two: A) = two";
+    let calls = ["fun a() = factory<Int>(7)\nfun b() = factory<Int,String>(9)"];
+    assert!(wired(decl, "plain", &calls).is_empty());
+    assert_eq!(wired(decl, "one", &calls), ["7"]);
+    assert_eq!(wired(decl, "two", &calls), ["9"]);
+}
