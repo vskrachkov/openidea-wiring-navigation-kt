@@ -124,7 +124,7 @@ fn imports_nested_calls_arity_and_utf16_positions() {
         1,
         &[],
         &mut targets,
-        &mut |_| false,
+        &mut |_, _| false,
     );
     assert_eq!(
         targets
@@ -184,19 +184,28 @@ fn wired(decl: &str, param: &str, call_sites: &[&str]) -> Vec<String> {
             Some((f, slot))
         })
         .unwrap();
-    let mut functions = BTreeSet::new();
-    for src in call_sites {
-        let tree = plugin.parser.parse(src, None).unwrap();
-        for d in top_level_declarations(tree.root_node(), src) {
-            if d.function {
-                functions.insert(if d.package.is_empty() {
-                    d.name.to_owned()
-                } else {
-                    format!("{}.{}", d.package, d.name)
-                });
-            }
-        }
-    }
+    let trees = call_sites
+        .iter()
+        .map(|src| (*src, plugin.parser.parse(src, None).unwrap()))
+        .collect::<Vec<_>>();
+    let mut imported_takes = |import: &str, shape: Option<&Shape>| {
+        trees.iter().any(|(src, tree)| {
+            top_level_declarations(tree.root_node(), src)
+                .iter()
+                .any(|d| {
+                    let full = if d.package.is_empty() {
+                        d.name.to_owned()
+                    } else {
+                        format!("{}.{}", d.package, d.name)
+                    };
+                    full == import
+                        && takes(
+                            callables(tree.root_node(), src, d.position).as_deref(),
+                            shape,
+                        )
+                })
+        })
+    };
     let mut targets = vec![];
     for src in call_sites {
         let tree = plugin.parser.parse(src, None).unwrap();
@@ -208,7 +217,7 @@ fn wired(decl: &str, param: &str, call_sites: &[&str]) -> Vec<String> {
             slot,
             &[],
             &mut targets,
-            &mut |import| functions.contains(import),
+            &mut imported_takes,
         );
     }
     targets.into_iter().map(|t| t.label).collect()
@@ -495,7 +504,7 @@ fn chooser_rows_show_a_concise_argument_its_container_and_file_line() {
         0,
         &[],
         &mut targets,
-        &mut |_| false,
+        &mut |_, _| false,
     );
     let rows = targets
         .iter()
@@ -1712,4 +1721,24 @@ fn production_call_is_not_wired_to_a_test_factory() {
         ]),
         None
     );
+}
+
+#[test]
+fn imported_function_not_taking_the_call_does_not_hide_the_factory() {
+    let decl = "package a\n\nfun factory(x: Int) = x";
+    let call = "package a\n\nimport b.factory\n\nfun wire() = factory(7)";
+    let other = "package b\n\nfun factory() = 0";
+    assert_eq!(wired(decl, "x", &[call, other]), ["7"]);
+}
+
+#[test]
+fn imported_class_constructed_under_the_factory_name_hides_the_factory() {
+    let decl = "package a\n\nfun make(x: Int) = x";
+    let call = "package a\n\nimport b.Model as make\n\nfun wire() = make(42)";
+    let model = "package b\n\nclass Model(val x: Int)";
+    assert!(wired(decl, "x", &[call, model]).is_empty());
+    let interface = "package b\n\ninterface Model";
+    assert_eq!(wired(decl, "x", &[call, interface]), ["42"]);
+    let secondary = "package b\n\nclass Model {\n    constructor(name: String, x: Int)\n}";
+    assert_eq!(wired(decl, "x", &[call, secondary]), ["42"]);
 }

@@ -649,7 +649,7 @@ pub(super) fn collect(
     slot: usize,
     overloads: &[Factory],
     out: &mut Vec<Target>,
-    imports_function: &mut dyn FnMut(&str) -> bool,
+    imported_takes: &mut dyn FnMut(&str, Option<&Shape>) -> bool,
 ) -> Vec<Handoff> {
     let mut handed = Vec::new();
     let full = if fun.package.is_empty() {
@@ -660,25 +660,30 @@ pub(super) fn collect(
     let mut names = BTreeSet::new();
     let own = package(root, src) == fun.package;
     let mut starred = false;
-    let mut imported_elsewhere = false;
+    let mut elsewhere = Vec::new();
     let imports = imports(root, src);
     for import in &imports {
         if import.star {
             starred |= import.path == fun.package;
         } else if import.path == full {
             names.insert(import.alias.as_str());
-        } else {
-            imported_elsewhere |= import.alias == fun.name && imports_function(&import.path);
+        } else if import.alias == fun.name {
+            elsewhere.push(import.path.as_str());
         }
     }
-    let declared_here = || {
-        top_level_declarations(root, src)
-            .iter()
-            .any(|d| d.name == fun.name)
+    let implicit = own
+        || starred
+            && !top_level_declarations(root, src)
+                .iter()
+                .any(|d| d.name == fun.name);
+    let mut visible = |name: &str, shape: Option<Shape>| {
+        names.contains(name)
+            || implicit
+                && name == fun.name
+                && !elsewhere
+                    .iter()
+                    .any(|import| imported_takes(import, shape.as_ref()))
     };
-    if !imported_elsewhere && (own || starred && !declared_here()) {
-        names.insert(fun.name);
-    }
     for host in factories(root, src, path) {
         for param in &host.params {
             let Some(ident) = param
@@ -689,7 +694,7 @@ pub(super) fn collect(
             else {
                 continue;
             };
-            if !names.contains(unquoted(ident, src)) || shadowed(ident, src) {
+            if shadowed(ident, src) || !visible(unquoted(ident, src), None) {
                 continue;
             }
             handed.extend(function_value(
@@ -710,8 +715,8 @@ pub(super) fn collect(
         let node = cursor.node();
         if let Some(callee) = called(node)
             && (callee.kind() == "identifier"
-                && names.contains(unquoted(callee, src))
                 && !shadowed(callee, src)
+                && visible(unquoted(callee, src), shape(node, src))
                 || callee.kind() == "navigation_expression"
                     && qualified(text(callee, src)) == full
                     && !std::iter::successors(Some(callee), |n| n.named_child(0))
@@ -1120,6 +1125,93 @@ fn bindings(scope: Node) -> Vec<(Node, Binding)> {
         }
     }
     out
+}
+
+/// The parameter lists a call to the top-level declaration at a position may bind to: a function's
+/// own, or a class's constructors; unknown for other declarations, which may still be invoked.
+pub(super) fn callables<'a>(
+    root: Node<'a>,
+    src: &'a str,
+    at: Position,
+) -> Option<Vec<Vec<Slot<'a>>>> {
+    let declaration = root.named_children(&mut root.walk()).find(|n| {
+        n.child_by_field_name("name")
+            .is_some_and(|id| start(id, src) == at)
+    })?;
+    match declaration.kind() {
+        "function_declaration" => factories(root, src, "")
+            .into_iter()
+            .find(|f| f.at == at)
+            .map(|f| vec![slots(&f.params)]),
+        "class_declaration" => {
+            let abstract_ = declaration
+                .children(&mut declaration.walk())
+                .any(|n| n.kind() == "interface")
+                || child(declaration, "modifiers").is_some_and(|m| {
+                    text(m, src)
+                        .split_whitespace()
+                        .any(|w| matches!(w, "abstract" | "sealed" | "enum" | "annotation"))
+                });
+            if abstract_ {
+                return Some(vec![]);
+            }
+            let primary = child(declaration, "primary_constructor")
+                .map(|c| parameter_slots(child(c, "class_parameters"), "class_parameter", src));
+            let secondary = child(declaration, "class_body")
+                .map(|body| {
+                    body.named_children(&mut body.walk())
+                        .filter(|n| n.kind() == "secondary_constructor")
+                        .map(|c| {
+                            parameter_slots(child(c, "function_value_parameters"), "parameter", src)
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            let mut constructors = primary.into_iter().chain(secondary).collect::<Vec<_>>();
+            if constructors.is_empty() {
+                constructors.push(vec![]);
+            }
+            Some(constructors)
+        }
+        _ => None,
+    }
+}
+
+fn parameter_slots<'a>(list: Option<Node<'a>>, kind: &str, src: &'a str) -> Vec<Slot<'a>> {
+    let Some(list) = list else {
+        return vec![];
+    };
+    list.named_children(&mut list.walk())
+        .filter(|n| n.kind() == kind)
+        .filter_map(|param| {
+            let name = unquoted(child(param, "identifier")?, src);
+            let mut next = param.next_sibling();
+            while next.is_some_and(|n| n.is_extra()) {
+                next = next.and_then(|n| n.next_sibling());
+            }
+            Some(Slot {
+                name,
+                optional: param.children(&mut param.walk()).any(|n| n.kind() == "=")
+                    || next.is_some_and(|n| n.kind() == "="),
+                vararg: param
+                    .prev_named_sibling()
+                    .filter(|n| n.kind() == "parameter_modifiers")
+                    .is_some_and(|n| text(n, src).split_whitespace().any(|s| s == "vararg"))
+                    || child(param, "parameter_modifiers")
+                        .is_some_and(|n| text(n, src).split_whitespace().any(|s| s == "vararg")),
+            })
+        })
+        .collect()
+}
+
+/// Whether a call of this shape, or a reference when there is no shape, may bind to a declaration
+/// with these parameter lists.
+pub(super) fn takes(callables: Option<&[Vec<Slot>]>, shape: Option<&Shape>) -> bool {
+    callables.is_none_or(|lists| {
+        lists
+            .iter()
+            .any(|slots| shape.is_none_or(|s| s.fits(slots)))
+    })
 }
 
 /// The name positions of the top-level declarations in a file, by package and name, telling

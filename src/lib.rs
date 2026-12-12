@@ -8,8 +8,8 @@ use tree_sitter::Parser;
 
 mod kotlin;
 use kotlin::{
-    Callee, Handoff, Rivals, Target, chained, collect, factories, handed_over, slots,
-    top_level_declarations,
+    Callee, Handoff, Rivals, Shape, Target, callables, chained, collect, factories, handed_over,
+    slots, takes, top_level_declarations,
 };
 
 struct Wiring {
@@ -97,8 +97,15 @@ impl Wiring {
         Some(place)
     }
 
-    /// Whether a fully qualified name names a project top-level function visible from a file.
-    fn declares_function(&mut self, project: &Project, qualified: &str, from: &str) -> bool {
+    /// Whether an import names a project top-level declaration, visible from a file, that a call of
+    /// this shape, or a reference without one, may bind to.
+    fn imported_takes(
+        &mut self,
+        project: &Project,
+        qualified: &str,
+        from: &str,
+        shape: Option<&Shape>,
+    ) -> bool {
         let (package, name) = qualified.rsplit_once('.').unwrap_or(("", qualified));
         let Ok(paths) = candidate_paths(project, name) else {
             return false;
@@ -119,10 +126,13 @@ impl Wiring {
             top_level_declarations(tree.root_node(), &src)
                 .iter()
                 .any(|d| {
-                    d.function
-                        && d.package == package
+                    d.package == package
                         && d.name == name
                         && (!d.private || path == from)
+                        && takes(
+                            callables(tree.root_node(), &src, d.position).as_deref(),
+                            shape,
+                        )
                 })
         })
     }
@@ -223,6 +233,7 @@ impl Wiring {
         let root = project.root()?;
         let mut targets = Vec::new();
         let mut handoffs = VecDeque::new();
+        let mut imported = HashMap::new();
         for candidate in paths.into_iter().filter(|c| sees(c, path, &root)) {
             let source = project.read_file(&candidate)?;
             let tree = self.parser.parse(&source, None).ok_or(Error::Cancelled)?;
@@ -234,7 +245,15 @@ impl Wiring {
                 slot,
                 &overloads,
                 &mut targets,
-                &mut |import| self.declares_function(project, import, &candidate),
+                &mut |import, shape| {
+                    *imported
+                        .entry((
+                            import.to_owned(),
+                            shape.cloned(),
+                            in_tests(&candidate, &root),
+                        ))
+                        .or_insert_with(|| self.imported_takes(project, import, &candidate, shape))
+                },
             ));
         }
         let mut visited = HashMap::new();
