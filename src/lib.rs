@@ -8,8 +8,8 @@ use tree_sitter::Parser;
 
 mod kotlin;
 use kotlin::{
-    Callee, Handoff, Rivals, Shape, Step, Target, argument_for, callables, chained, collect,
-    declares_member, factories, handed_over, slots, takes, top_level_declarations,
+    Callee, Handoff, Lookup, Rivals, Shape, Step, Target, argument_for, callables, chained,
+    collect, declares_member, factories, handed_over, slots, takes, top_level_declarations,
 };
 
 struct Wiring {
@@ -289,10 +289,17 @@ impl Wiring {
                 &overloads,
                 members,
                 &mut targets,
-                &mut |import, shape| {
+                &mut |lookup| {
                     *imported
-                        .entry((import.to_owned(), shape.cloned(), candidate.clone()))
-                        .or_insert_with(|| self.imported_takes(project, import, candidate, shape))
+                        .entry((lookup.clone(), candidate.clone()))
+                        .or_insert_with(|| match lookup {
+                            Lookup::Import(import, shape) => {
+                                self.imported_takes(project, &import, candidate, shape.as_ref())
+                            }
+                            Lookup::Value(package, name) => {
+                                self.package_value(project, &package, &name, candidate)
+                            }
+                        })
                 },
             ));
         }

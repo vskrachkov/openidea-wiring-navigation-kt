@@ -309,8 +309,8 @@ fn container(node: Node, src: &str, path: &str) -> String {
 type Arguments<'t> = (Vec<(Option<Node<'t>>, Node<'t>)>, Option<Node<'t>>);
 
 /// The arguments of a call as written, each with its name when it has one, and its trailing lambda.
-fn arguments(call: Node) -> Option<Arguments> {
-    if let Some((_, value)) = generic_call(call) {
+fn arguments<'t>(call: Node<'t>, src: &str) -> Option<Arguments<'t>> {
+    if let Some((_, value)) = generic_call(call, src) {
         return Some((vec![(None, value)], None));
     }
     let mut values = Vec::new();
@@ -336,9 +336,12 @@ fn arguments(call: Node) -> Option<Arguments> {
 
 /// A call with explicit type arguments and a single positional argument, which the grammar reads
 /// as `(name < Type) > (argument)`: the called name and the argument.
-fn generic_call(node: Node) -> Option<(Node, Node)> {
+fn generic_call<'t>(node: Node<'t>, src: &str) -> Option<(Node<'t>, Node<'t>)> {
     fn operands<'t>(node: Node<'t>, operator: &str) -> Option<(Node<'t>, Node<'t>)> {
-        let parts = node.children(&mut node.walk()).collect::<Vec<_>>();
+        let parts = node
+            .children(&mut node.walk())
+            .filter(|n| !n.is_extra())
+            .collect::<Vec<_>>();
         match parts.as_slice() {
             [left, op, right] if node.kind() == "binary_expression" && op.kind() == operator => {
                 Some((*left, *right))
@@ -348,19 +351,44 @@ fn generic_call(node: Node) -> Option<(Node, Node)> {
     }
     let (left, argument) = operands(node, ">")?;
     let (callee, ty) = operands(left, "<")?;
-    let value = (argument.kind() == "parenthesized_expression"
-        && argument.named_child_count() == 1)
-        .then(|| argument.named_child(0))??;
-    (matches!(callee.kind(), "identifier" | "navigation_expression") && ty.kind() == "identifier")
-        .then_some((callee, value))
+    fn type_name(node: Node, src: &str) -> bool {
+        match node.kind() {
+            "identifier" => {
+                !matches!(
+                    text(node, src),
+                    "true" | "false" | "null" | "this" | "super"
+                ) && binding_of(node, src).is_none()
+            }
+            "navigation_expression" => {
+                let parts = node
+                    .children(&mut node.walk())
+                    .filter(|n| !n.is_extra())
+                    .collect::<Vec<_>>();
+                matches!(parts.as_slice(), [prefix, dot, last] if dot.kind() == "." && type_name(*prefix, src) && last.kind() == "identifier" && type_name(*last, src))
+            }
+            _ => false,
+        }
+    }
+    if argument.kind() != "parenthesized_expression"
+        || !matches!(callee.kind(), "identifier" | "navigation_expression")
+        || !type_name(ty, src)
+    {
+        return None;
+    }
+    let mut cursor = argument.walk();
+    let mut values = argument
+        .named_children(&mut cursor)
+        .filter(|n| !n.is_extra());
+    let value = values.next()?;
+    values.next().is_none().then_some((callee, value))
 }
 
 /// The called expression of a call, unless the call only takes a trailing lambda for an outer one.
-fn called(node: Node) -> Option<Node> {
+fn called<'t>(node: Node<'t>, src: &str) -> Option<Node<'t>> {
     if node.kind() == "call_expression" && !takes_trailing_lambda(node) {
         head(node).named_child(0)
     } else {
-        generic_call(node).map(|(callee, _)| callee)
+        generic_call(node, src).map(|(callee, _)| callee)
     }
 }
 
@@ -385,7 +413,7 @@ fn type_arguments(call: Node) -> Option<usize> {
 }
 
 fn shape(call: Node, src: &str) -> Option<Shape> {
-    let (args, lambda) = arguments(call)?;
+    let (args, lambda) = arguments(call, src)?;
     Some(Shape {
         type_arguments: type_arguments(call),
         names: args
@@ -458,7 +486,7 @@ fn bind<'a>(call: Node<'a>, src: &str, fun: &Factory) -> Option<Vec<(usize, Node
     let mut values = vec![None; fun.params.len()];
     let mut order = Vec::new();
     let vararg = fun.params.iter().position(|p| p.vararg);
-    let (args, lambda) = arguments(call)?;
+    let (args, lambda) = arguments(call, src)?;
     for (i, (name, value)) in args.into_iter().enumerate() {
         let index = match name {
             None => vararg.filter(|v| i >= *v).unwrap_or(i),
@@ -793,7 +821,7 @@ pub(super) fn argument_for(
     })?;
     let call = root
         .named_descendant_for_byte_range(at.0, at.1)
-        .filter(|node| node.byte_range() == (at.0..at.1) && called(*node).is_some());
+        .filter(|node| node.byte_range() == (at.0..at.1) && called(*node, src).is_some());
     let target =
         |value: Node, src: &str, path: &str, container: String, supplied_receiver| Target {
             dive: callee_of(value, src, receiver || supplied_receiver),
@@ -829,6 +857,13 @@ pub(super) fn argument_for(
     )
 }
 
+/// A project lookup needed to decide whether an unqualified call is visible.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(super) enum Lookup {
+    Import(String, Option<Shape>),
+    Value(String, String),
+}
+
 pub(super) fn collect(
     root: Node,
     src: &str,
@@ -838,7 +873,7 @@ pub(super) fn collect(
     overloads: &[Factory],
     members: bool,
     out: &mut Vec<Target>,
-    imported_takes: &mut dyn FnMut(&str, Option<&Shape>) -> bool,
+    lookup: &mut dyn FnMut(Lookup) -> bool,
 ) -> Vec<Handoff> {
     let mut handed = Vec::new();
     let full = if fun.package.is_empty() {
@@ -865,13 +900,14 @@ pub(super) fn collect(
             && !top_level_declarations(root, src)
                 .iter()
                 .any(|d| d.name == fun.name);
-    let mut visible = |name: &str, shape: Option<Shape>| {
-        names.contains(name)
+    let mut visible = |name: &str, shape: Option<Shape>, comparison: bool| {
+        (names.contains(name)
             || implicit
                 && name == fun.name
                 && !elsewhere
                     .iter()
-                    .any(|import| imported_takes(import, shape.as_ref()))
+                    .any(|import| lookup(Lookup::Import((*import).into(), shape.clone()))))
+            && !(comparison && lookup(Lookup::Value(package(root, src).into(), name.into())))
     };
     for host in factories(root, src, path) {
         for param in &host.params {
@@ -883,7 +919,7 @@ pub(super) fn collect(
             else {
                 continue;
             };
-            if shadowed(ident, src) || !visible(unquoted(ident, src), None) {
+            if shadowed(ident, src) || !visible(unquoted(ident, src), None, false) {
                 continue;
             }
             let referenced = match reference_shape(param.ty) {
@@ -909,11 +945,15 @@ pub(super) fn collect(
     let mut cursor = root.walk();
     loop {
         let node = cursor.node();
-        if let Some(callee) = called(node)
+        if let Some(callee) = called(node, src)
             && (callee.kind() == "identifier"
                 && !shadowed(callee, src)
                 && !(members && implicit_receiver(callee))
-                && visible(unquoted(callee, src), shape(node, src))
+                && visible(
+                    unquoted(callee, src),
+                    shape(node, src),
+                    node.kind() == "binary_expression",
+                )
                 || callee.kind() == "navigation_expression"
                     && qualified(text(callee, src)) == full
                     && !std::iter::successors(Some(callee), |n| n.named_child(0))

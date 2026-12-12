@@ -125,7 +125,7 @@ fn imports_nested_calls_arity_and_utf16_positions() {
         &[],
         false,
         &mut targets,
-        &mut |_, _| false,
+        &mut |_| false,
     );
     assert_eq!(
         targets
@@ -193,7 +193,10 @@ fn wired(decl: &str, param: &str, call_sites: &[&str]) -> Vec<String> {
         .iter()
         .map(|src| (*src, plugin.parser.parse(src, None).unwrap()))
         .collect::<Vec<_>>();
-    let mut imported_takes = |import: &str, shape: Option<&Shape>| {
+    let mut imported_takes = |lookup| {
+        let Lookup::Import(import, shape) = lookup else {
+            return false;
+        };
         trees.iter().any(|(src, tree)| {
             top_level_declarations(tree.root_node(), src)
                 .iter()
@@ -206,7 +209,7 @@ fn wired(decl: &str, param: &str, call_sites: &[&str]) -> Vec<String> {
                     full == import
                         && takes(
                             callables(tree.root_node(), src, d.position).as_deref(),
-                            shape,
+                            shape.as_ref(),
                         )
                 })
         })
@@ -514,7 +517,7 @@ fn chooser_rows_show_a_concise_argument_its_container_and_file_line() {
         &[],
         false,
         &mut targets,
-        &mut |_, _| false,
+        &mut |_| false,
     );
     let rows = targets
         .iter()
@@ -2144,4 +2147,26 @@ fn private_factory_finds_local_arguments_without_a_project_search() {
         dive_counting(&[("App.kt", app)], 0, false),
         (at("App.kt", 1, 19), 0)
     );
+}
+
+#[test]
+fn comparison_syntax_requires_a_plausible_type_and_an_unshadowed_factory() {
+    let decl = "fun <T> factory(x: T) = x";
+    let calls = "fun check() = factory < true > (false)\nfun nil() = factory < null > (false)\nfun other(b: Boolean) = factory < b > (false)";
+    assert!(wired(decl, "x", &[calls]).is_empty());
+    assert_eq!(
+        dive(&[
+            ("F.kt", decl),
+            ("V.kt", "val factory = false"),
+            ("Call.kt", "fun check() = factory < Boolean > (false)")
+        ]),
+        None
+    );
+}
+
+#[test]
+fn comparison_syntax_accepts_qualified_types_and_comments() {
+    let decl = "fun <T> factory(x: T) = x";
+    let calls = "fun a() = factory<kotlin.Int>(1)\nfun b() = factory<Int>(/* why */ 2)\nfun c() = factory<List<Int?>>(listOf(3))";
+    assert_eq!(wired(decl, "x", &[calls]), ["1", "2", "listOf(3)"]);
 }
