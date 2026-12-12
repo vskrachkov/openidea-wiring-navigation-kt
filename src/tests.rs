@@ -177,13 +177,17 @@ fn anchors(src: &str) -> Vec<String> {
 fn wired(decl: &str, param: &str, call_sites: &[&str]) -> Vec<String> {
     let mut plugin = Wiring::default();
     let tree = plugin.parser.parse(decl, None).unwrap();
-    let (fun, slot) = factories(tree.root_node(), decl, "/project/Factory.kt")
-        .into_iter()
-        .find_map(|f| {
-            let slot = f.params.iter().position(|p| p.name == param)?;
-            Some((f, slot))
-        })
+    let mut all = factories(tree.root_node(), decl, "/project/Factory.kt");
+    let (index, slot) = all
+        .iter()
+        .enumerate()
+        .find_map(|(i, f)| Some((i, f.params.iter().position(|p| p.name == param)?)))
         .unwrap();
+    let fun = all.remove(index);
+    let overloads = all
+        .into_iter()
+        .filter(|f| f.name == fun.name)
+        .collect::<Vec<_>>();
     let trees = call_sites
         .iter()
         .map(|src| (*src, plugin.parser.parse(src, None).unwrap()))
@@ -215,7 +219,7 @@ fn wired(decl: &str, param: &str, call_sites: &[&str]) -> Vec<String> {
             "Call.kt",
             &fun,
             slot,
-            &[],
+            &overloads,
             &mut targets,
             &mut imported_takes,
         );
@@ -1759,4 +1763,16 @@ fn recursive_deep_dive_follows_a_function_value_handed_to_a_package_qualified_fu
         ]),
         at("Inner.kt", 2, 31)
     );
+}
+
+#[test]
+fn default_reference_wires_only_the_overload_its_function_type_takes() {
+    let handle = "fun handle(x: Int, y: Int) = x + y\nfun handle(s: String) = s\n";
+    let step = "fun step(p: (String) -> String = ::handle) = p(\"false\")\n";
+    assert!(wired(handle, "x", &[step]).is_empty());
+    assert_eq!(wired(handle, "s", &[step]), ["\"false\""]);
+    let receiver = "fun step(p: Int.(Int) -> Int = ::handle) = 1.p(2)\n";
+    assert!(wired(handle, "s", &[receiver]).is_empty());
+    let alias = "fun step(p: Handler = ::handle) = p(\"false\")\n";
+    assert!(wired(handle, "s", &[alias]).is_empty());
 }

@@ -57,6 +57,7 @@ pub(super) struct Parameter<'a> {
     pub(super) name: &'a str,
     pub(super) position: Position,
     default: Option<Node<'a>>,
+    ty: Option<Node<'a>>,
     type_text: &'a str,
     receiver: bool,
     pub(super) vararg: bool,
@@ -97,6 +98,9 @@ pub(super) fn factories<'a>(root: Node<'a>, src: &'a str, path: &'a str) -> Vec<
                 continue;
             };
             let receiver = has_receiver(param);
+            let ty = param
+                .named_child(param.named_child_count().saturating_sub(1))
+                .filter(|n| n.id() != id.id());
             let vararg = param
                 .prev_named_sibling()
                 .filter(|n| n.kind() == "parameter_modifiers")
@@ -116,11 +120,8 @@ pub(super) fn factories<'a>(root: Node<'a>, src: &'a str, path: &'a str) -> Vec<
             params.push(Parameter {
                 name: unquoted(id, src),
                 position: start(id, src),
-                type_text: param
-                    .named_child(param.named_child_count().saturating_sub(1))
-                    .filter(|n| n.id() != id.id())
-                    .map(|n| text(n, src))
-                    .unwrap_or(""),
+                type_text: ty.map(|n| text(n, src)).unwrap_or(""),
+                ty,
                 default,
                 receiver,
                 vararg,
@@ -144,6 +145,28 @@ fn is_private(declaration: Node, src: &str) -> bool {
     child(declaration, "modifiers")
         .and_then(|n| child(n, "visibility_modifier"))
         .is_some_and(|n| text(n, src) == "private")
+}
+
+/// The call a reference stands for when it is passed as a value of a function type: as many
+/// positional arguments as the type takes, its receiver included.
+fn reference_shape(ty: Option<Node>) -> Option<Shape> {
+    let mut ty = ty?;
+    while matches!(ty.kind(), "nullable_type" | "parenthesized_type") {
+        ty = ty.named_child(0)?;
+    }
+    if ty.kind() != "function_type" {
+        return None;
+    }
+    let parameters = child(ty, "function_type_parameters")?;
+    let count = parameters
+        .named_children(&mut parameters.walk())
+        .filter(|n| !n.is_extra())
+        .count()
+        + usize::from(ty.named_child(0)?.id() != parameters.id());
+    Some(Shape {
+        names: vec![None; count],
+        lambda: false,
+    })
 }
 
 fn has_receiver(param: Node) -> bool {
@@ -697,6 +720,13 @@ pub(super) fn collect(
                 continue;
             };
             if shadowed(ident, src) || !visible(unquoted(ident, src), None) {
+                continue;
+            }
+            let referenced = match reference_shape(param.ty) {
+                Some(shape) => shape.fits(&slots(&fun.params)),
+                None => overloads.is_empty(),
+            };
+            if !referenced {
                 continue;
             }
             handed.extend(function_value(
