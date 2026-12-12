@@ -58,7 +58,7 @@ pub(super) struct Parameter<'a> {
     pub(super) position: Position,
     default: Option<Node<'a>>,
     ty: Option<Node<'a>>,
-    type_text: &'a str,
+    pub(super) type_text: &'a str,
     receiver: bool,
     pub(super) vararg: bool,
 }
@@ -139,6 +139,40 @@ pub(super) fn factories<'a>(root: Node<'a>, src: &'a str, path: &'a str) -> Vec<
         });
     }
     out
+}
+
+impl Factory<'_> {
+    /// A parameter type with each name the factory's file imports explicitly replaced by the
+    /// imported path.
+    pub(super) fn qualified_type(&self, ty: &str) -> String {
+        let mut root = self.node;
+        while let Some(parent) = root.parent() {
+            root = parent;
+        }
+        let imports = imports(root, self.src);
+        let mut out = String::new();
+        let mut word = String::new();
+        let mut after_dot = false;
+        for ch in ty.chars().chain(std::iter::once(' ')) {
+            if ch.is_alphanumeric() || ch == '_' {
+                word.push(ch);
+                continue;
+            }
+            if !word.is_empty() {
+                match imports.iter().find(|i| !i.star && i.alias == word) {
+                    Some(import) if !after_dot => out.push_str(&import.path),
+                    _ => out.push_str(&word),
+                }
+                word.clear();
+            }
+            if !ch.is_whitespace() {
+                after_dot = ch == '.';
+            }
+            out.push(ch);
+        }
+        out.pop();
+        out
+    }
 }
 
 fn is_private(declaration: Node, src: &str) -> bool {
@@ -785,7 +819,7 @@ pub(super) fn collect(
         {
             let types = |f: &Factory, b: &[(usize, Node)]| {
                 b.iter()
-                    .map(|(i, _)| f.params[*i].type_text.to_owned())
+                    .map(|(i, _)| f.qualified_type(f.params[*i].type_text))
                     .collect::<Vec<_>>()
             };
             let others = overloads

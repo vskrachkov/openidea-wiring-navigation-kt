@@ -547,10 +547,23 @@ fn file_uri(path: &str) -> String {
     uri
 }
 
-/// Compares two Kotlin types as written, ignoring whitespace, package qualifiers and the parameter
-/// names of function types.
+/// Compares two Kotlin types as written, ignoring whitespace and the parameter names of function
+/// types; a package qualifier counts only where both types give one.
 fn same_type(a: &str, b: &str) -> bool {
-    normalize(a) == normalize(b)
+    let (a, b) = (normalize(a), normalize(b));
+    a.len() == b.len()
+        && a.iter().zip(&b).all(|(a, b)| match (a, b) {
+            (Token::Name(a_package, a), Token::Name(b_package, b)) => {
+                a == b && (a_package.is_empty() || b_package.is_empty() || a_package == b_package)
+            }
+            _ => a == b,
+        })
+}
+
+#[derive(PartialEq)]
+enum Token {
+    Name(String, String),
+    Symbol(char),
 }
 
 /// The text of a language-server type hint: its HTML markup removed and entities decoded.
@@ -573,24 +586,45 @@ fn plain_hint(hint: &str) -> String {
         .replace("&amp;", "&")
 }
 
-fn normalize(ty: &str) -> String {
+/// The names of a type, each split into its package and the rest, and the symbols between them;
+/// parameter names of function types are left out.
+fn normalize(ty: &str) -> Vec<Token> {
     let chars: Vec<char> = ty.chars().filter(|c| !c.is_whitespace()).collect();
-    let mut out = String::new();
+    let mut out = Vec::new();
     let mut i = 0;
     while i < chars.len() {
         if chars[i].is_alphabetic() || chars[i] == '_' {
-            let start = i;
-            while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
+            let mut words = Vec::new();
+            loop {
+                let start = i;
+                while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
+                    i += 1;
+                }
+                words.push(chars[start..i].iter().collect::<String>());
+                if chars.get(i) == Some(&'.')
+                    && chars
+                        .get(i + 1)
+                        .is_some_and(|c| c.is_alphabetic() || *c == '_')
+                {
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+            if chars.get(i) == Some(&':') {
                 i += 1;
+                continue;
             }
-            let word: String = chars[start..i].iter().collect();
-            match chars.get(i) {
-                Some('.') if word.starts_with(|c: char| c.is_lowercase()) => i += 1,
-                Some(':') => i += 1,
-                _ => out.push_str(&word),
-            }
+            let split = words
+                .iter()
+                .position(|w| !w.starts_with(|c: char| c.is_lowercase()))
+                .unwrap_or(words.len() - 1);
+            out.push(Token::Name(
+                words[..split].join("."),
+                words[split..].join("."),
+            ));
         } else {
-            out.push(chars[i]);
+            out.push(Token::Symbol(chars[i]));
             i += 1;
         }
     }

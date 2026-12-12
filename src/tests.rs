@@ -1840,3 +1840,30 @@ fn gutter_click_ignores_a_call_reaching_an_inherited_member_in_the_same_file() {
     let app = "fun factory(x: Int) = x\nopen class Base {\n    fun factory(x: Int) = x\n}\nclass Wiring : Base() {\n    fun wire() = factory(73)\n}\n";
     assert_eq!(dive(&[("App.kt", app)]), None);
 }
+
+#[test]
+fn types_from_different_packages_differ() {
+    assert!(!same_type("b.Widget", "a.Widget"));
+    assert!(same_type("b.Widget", "Widget"));
+    assert!(same_type(
+        "Map<kotlin.String, a.b.Widget?>",
+        "Map<String, a.b.Widget?>"
+    ));
+    assert!(!same_type("List<b.Widget>", "List<a.Widget>"));
+    assert!(same_type("Outer.Inner", "a.Outer.Inner"));
+}
+
+#[test]
+fn factory_parameter_types_are_qualified_by_explicit_imports() {
+    let mut parser = Wiring::default().parser;
+    let src = "package f\nimport a.Widget\nimport c.Gadget as G\nfun factory(x: List<Widget>, y: G, z: b.Widget) = x\n";
+    let tree = parser.parse(src, None).unwrap();
+    let fun = factories(tree.root_node(), src, "F.kt").pop().unwrap();
+    assert_eq!(
+        fun.params
+            .iter()
+            .map(|p| fun.qualified_type(p.type_text))
+            .collect::<Vec<_>>(),
+        ["List<a.Widget>", "c.Gadget", "b.Widget"]
+    );
+}
