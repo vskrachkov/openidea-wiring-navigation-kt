@@ -514,8 +514,10 @@ fn handoffs(function: Node, name: &str, src: &str, path: &str, hops: usize) -> V
             && let Some(call) = arguments.parent().filter(|n| n.kind() == "call_expression")
             && let Some(callee) = call.named_child(0)
             && reaches(node, function, name, src)
-            && let Some(callee) =
-                named(callee.kind() == "identifier", callee, src, shape(call, src))
+            && let Some(callee) = match callee.kind() {
+                "navigation_expression" => package_qualified(callee, src, shape(call, src)),
+                _ => named(callee.kind() == "identifier", callee, src, shape(call, src)),
+            }
             && let Some(arg) = match parts.as_slice() {
                 [] => arguments
                     .named_children(&mut arguments.walk())
@@ -919,6 +921,30 @@ fn named(plain: bool, ident: Node, src: &str, shape: Option<Shape>) -> Option<Ca
         vec![explicit]
     };
     Some(Callee { tiers, shape })
+}
+
+/// A function named by its package, as in `a.b.name`, unless the first name is a value in scope.
+fn package_qualified(callee: Node, src: &str, shape: Option<Shape>) -> Option<Callee> {
+    fn path<'t>(node: Node<'t>, src: &str) -> Option<(String, Node<'t>)> {
+        match node.kind() {
+            "identifier" => Some((unquoted(node, src).to_owned(), node)),
+            "navigation_expression" if node.named_child_count() == 2 => {
+                let (outer, first) = path(node.named_child(0)?, src)?;
+                let last = node.named_child(1).filter(|n| n.kind() == "identifier")?;
+                Some((format!("{outer}.{}", unquoted(last, src)), first))
+            }
+            _ => None,
+        }
+    }
+    let (full, first) = path(callee, src)?;
+    if shadowed(first, src) {
+        return None;
+    }
+    let (package, name) = full.rsplit_once('.')?;
+    Some(Callee {
+        tiers: vec![vec![(package.to_owned(), name.to_owned())]],
+        shape,
+    })
 }
 
 /// The function the top-level function declared at a position hands over to: what its single

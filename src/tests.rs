@@ -1742,3 +1742,21 @@ fn imported_class_constructed_under_the_factory_name_hides_the_factory() {
     let secondary = "package b\n\nclass Model {\n    constructor(name: String, x: Int)\n}";
     assert_eq!(wired(decl, "x", &[call, secondary]), ["42"]);
 }
+
+#[test]
+fn recursive_deep_dive_follows_a_function_value_handed_to_a_package_qualified_function() {
+    assert_eq!(
+        recursive_dive(&[
+            ("Factory.kt", "package a\n\nfun handle(x: Int) = x\n"),
+            (
+                "Step.kt",
+                "package a\n\nfun step(p: (Int) -> Int = ::handle) = b.inner(p)\n"
+            ),
+            (
+                "Inner.kt",
+                "package b\n\nfun inner(p: (Int) -> Int) = p(7)\n"
+            )
+        ]),
+        at("Inner.kt", 2, 31)
+    );
+}
