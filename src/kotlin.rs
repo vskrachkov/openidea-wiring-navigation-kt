@@ -887,6 +887,12 @@ pub(super) fn argument_for(
     )
 }
 
+#[derive(Clone, Default, PartialEq, Eq, Hash)]
+pub(super) struct CallScope {
+    owner: Option<String>,
+    imports_invoke: bool,
+}
+
 /// A project lookup needed to decide whether an unqualified call is visible.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) enum Lookup {
@@ -894,6 +900,7 @@ pub(super) enum Lookup {
         path: String,
         shape: Option<Shape>,
         explicit: bool,
+        scope: CallScope,
     },
     Value(String, String),
     Member(Receivers),
@@ -942,6 +949,14 @@ pub(super) fn collect(
                     path,
                     shape: shape.clone(),
                     explicit,
+                    scope: CallScope {
+                        owner: scopes(ident)
+                            .map(|(n, _)| n)
+                            .find(|n| n.kind() == "class_declaration" && n.parent() == Some(root))
+                            .and_then(|n| n.child_by_field_name("name"))
+                            .map(|n| in_package(package(root, src), unquoted(n, src))),
+                        imports_invoke: imports.iter().any(|i| i.star || i.alias == "invoke"),
+                    },
                 })
         };
         (if names.contains(name) {
@@ -1733,6 +1748,7 @@ pub(super) fn callables<'a>(
     root: Node<'a>,
     src: &'a str,
     at: Position,
+    scope: &CallScope,
 ) -> Option<Vec<Callable<'a>>> {
     let declaration = root.named_children(&mut root.walk()).find(|n| {
         n.child_by_field_name("name")
@@ -1748,17 +1764,21 @@ pub(super) fn callables<'a>(
             .find(|f| f.at == at)
             .map(|f| vec![signature(declaration, slots(&f.params))]),
         "class_declaration" => {
+            let owner = in_package(
+                package(root, src),
+                unquoted(declaration.child_by_field_name("name")?, src),
+            );
+            let inside = scope.owner.as_ref() == Some(&owner);
             let body = child(declaration, "class_body");
             let mut lists = Vec::new();
             if let Some(companion) = body.and_then(|b| child(b, "companion_object")) {
-                if child(companion, "delegation_specifiers").is_some() {
+                if scope.imports_invoke || child(companion, "delegation_specifiers").is_some() {
                     return None;
                 }
                 if let Some(body) = child(companion, "class_body") {
-                    for method in body
-                        .named_children(&mut body.walk())
-                        .filter(|n| n.kind() == "function_declaration" && !is_private(*n, src))
-                    {
+                    for method in body.named_children(&mut body.walk()).filter(|n| {
+                        n.kind() == "function_declaration" && (inside || !is_private(*n, src))
+                    }) {
                         if method
                             .child_by_field_name("name")
                             .is_some_and(|n| unquoted(n, src) == "invoke")
@@ -1816,13 +1836,16 @@ pub(super) fn callables<'a>(
             if primary.is_none() && secondary.is_empty() {
                 lists.push(signature(declaration, vec![]));
             }
-            if let Some(c) = primary.filter(|n| !is_private(*n, src)) {
+            if let Some(c) = primary.filter(|n| inside || !is_private(*n, src)) {
                 lists.push(signature(
                     declaration,
                     parameter_slots(child(c, "class_parameters"), "class_parameter", src),
                 ));
             }
-            for c in secondary.into_iter().filter(|n| !is_private(*n, src)) {
+            for c in secondary
+                .into_iter()
+                .filter(|n| inside || !is_private(*n, src))
+            {
                 lists.push(signature(
                     declaration,
                     parameter_slots(child(c, "function_value_parameters"), "parameter", src),

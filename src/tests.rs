@@ -203,6 +203,7 @@ fn wired(decl: &str, param: &str, call_sites: &[&str]) -> Vec<String> {
         let Lookup::Callable {
             path: import,
             shape,
+            scope,
             ..
         } = lookup
         else {
@@ -219,7 +220,7 @@ fn wired(decl: &str, param: &str, call_sites: &[&str]) -> Vec<String> {
                     };
                     full == import
                         && takes(
-                            callables(tree.root_node(), src, d.position).as_deref(),
+                            callables(tree.root_node(), src, d.position, &scope).as_deref(),
                             shape.as_ref(),
                         )
                 })
@@ -2119,7 +2120,8 @@ fn incomplete_import_lookup_hides_the_factory() {
         "b.Model",
         APP_PATH,
         None,
-        true
+        true,
+        &kotlin::CallScope::default()
     ));
 }
 
@@ -2387,4 +2389,33 @@ fn a_typed_reference_requires_a_compatible_return_type() {
         let decl = format!("{specific}\nfun handle(value: Any): String = value.toString()");
         assert!(wired(&decl, "word", &[step]).is_empty());
     }
+}
+
+#[test]
+fn imported_classes_can_take_calls_from_their_own_scope_or_via_companion_extensions() {
+    let factory = "package b\nfun make(x: Int) = x";
+    let model = "package b\nimport b.Model as make\nclass Model private constructor(val x: Int) {\n companion object {\n fun wire() = make(7)\n }\n}";
+    assert_eq!(dive(&[("F.kt", factory), ("Model.kt", model)]), None);
+    let outside = "package b\nimport b.Model as make\nfun wire() = make(8)";
+    let extension = "package ext\nimport b.Model\noperator fun Model.Companion.invoke(x: Int) = x";
+    let zero = "package b\nclass Model {\n companion object {}\n}";
+    let app = outside.replace("fun wire", "import ext.invoke\nfun wire");
+    assert_eq!(
+        dive(&[
+            ("F.kt", factory),
+            ("Model.kt", zero),
+            ("App.kt", &app),
+            ("Ext.kt", extension)
+        ]),
+        None
+    );
+    assert_eq!(
+        dive(&[
+            ("F.kt", factory),
+            ("Model.kt", zero),
+            ("App.kt", outside),
+            ("Ext.kt", extension)
+        ]),
+        at("App.kt", 2, 18)
+    );
 }

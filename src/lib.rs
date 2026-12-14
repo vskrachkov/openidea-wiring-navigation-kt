@@ -115,6 +115,7 @@ impl Wiring {
         from: &str,
         shape: Option<&Shape>,
         explicit: bool,
+        scope: &kotlin::CallScope,
     ) -> bool {
         let (package, name) = qualified.rsplit_once('.').unwrap_or(("", qualified));
         let Ok(paths) = candidate_paths(project, name) else {
@@ -143,7 +144,7 @@ impl Wiring {
                     declared = true;
                     (!d.private || path == from)
                         && takes(
-                            callables(tree.root_node(), &src, d.position).as_deref(),
+                            callables(tree.root_node(), &src, d.position, scope).as_deref(),
                             shape,
                         )
                 })
@@ -322,12 +323,14 @@ impl Wiring {
                                 path,
                                 shape,
                                 explicit,
+                                scope,
                             } => self.imported_takes(
                                 project,
                                 &path,
                                 candidate,
                                 shape.as_ref(),
                                 explicit,
+                                &scope,
                             ),
                             Lookup::Member(scope) => scope.hides(|ty, parents| {
                                 let name = ty.rsplit('.').next().unwrap_or(ty);
