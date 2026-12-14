@@ -2460,3 +2460,37 @@ fn cached_receiver_extensions_keep_their_file_visibility() {
     ];
     assert_eq!(dive(&files), at("B.kt", 0, 25));
 }
+
+#[test]
+fn implicit_receiver_members_cover_bounds_nested_classes_and_constructor_properties() {
+    let factory = "package a\nfun factory(x: Int) = x";
+    for (owner, receiver) in [
+        (
+            "open class Owner {\n fun factory(x: Int) = x\n}",
+            "fun <T : Owner> T.wire()",
+        ),
+        (
+            "class Outer {\n class Nested {\n fun factory(x: Int) = x\n }\n}",
+            "fun Outer.Nested.wire()",
+        ),
+        ("class Owner(val factory: (Int) -> Int)", "fun Owner.wire()"),
+        (
+            "open class Owner(var factory: (Int) -> Int)\nclass Child : Owner({ it })",
+            "fun Child.wire()",
+        ),
+    ] {
+        let call = format!("package a\nimport model.*\n{receiver} = factory(7)");
+        let owner = format!("package model\n{owner}");
+        assert_eq!(
+            dive(&[("F.kt", factory), ("App.kt", &call), ("Owner.kt", &owner)]),
+            None,
+            "{receiver}"
+        );
+    }
+    let owner = "package a\nclass Outer {\n class Nested(factory: (Int) -> Int)\n}";
+    let call = "package a\nfun Outer.Nested.wire() = factory(7)";
+    assert_eq!(
+        dive(&[("F.kt", factory), ("App.kt", call), ("Owner.kt", owner)]),
+        at("App.kt", 1, 34)
+    );
+}

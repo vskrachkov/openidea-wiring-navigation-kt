@@ -974,8 +974,8 @@ pub(super) fn collect(
                     .iter()
                     .any(|import| competes((*import).into(), true, lookup))
         }) && !(comparison && lookup(Lookup::Value(package(root, src).into(), name.into())))
-            && !Receivers::at(ident, root, src, &imports)
-                .is_some_and(|scope| lookup(Lookup::Member(scope)))
+            && Receivers::at(ident, root, src, &imports)
+                .is_some_and(|scope| scope.types.is_empty() || !lookup(Lookup::Member(scope)))
     };
     for host in factories(root, src, path) {
         for param in &host.params {
@@ -1653,12 +1653,23 @@ impl Receivers {
                 }
                 _ => None,
             };
-            if let Some(ty) = receiver.and_then(|n| classifier(n, src)) {
+            if let Some(receiver) = receiver {
+                let ty = classifier(receiver, src)?;
+                if scopes(receiver)
+                    .filter_map(|(n, _)| child(n, "type_parameters"))
+                    .any(|list| {
+                        list.named_children(&mut list.walk())
+                            .filter_map(|p| child(p, "identifier"))
+                            .any(|id| unquoted(id, src) == ty)
+                    })
+                {
+                    return None;
+                }
                 types.extend(visible_names(&ty, pkg, imports));
             }
         }
         let name = unquoted(node, src);
-        (!types.is_empty()).then(|| Self {
+        Some(Self {
             types,
             name: name.into(),
             extensions: visible_names(name, pkg, imports),
@@ -1704,19 +1715,48 @@ impl ReceiverFacts {
             classes: Vec::new(),
             extensions: Vec::new(),
         };
-        for decl in root.named_children(&mut root.walk()) {
+        let mut pending = root
+            .named_children(&mut root.walk())
+            .map(|decl| (decl, pkg.to_owned(), false))
+            .collect::<Vec<_>>();
+        while let Some((decl, owner, private_owner)) = pending.pop() {
             let Some(id) = decl.child_by_field_name("name") else {
                 continue;
             };
-            let name = in_package(pkg, unquoted(id, src));
-            let private = is_private(decl, src);
+            let name = in_package(&owner, unquoted(id, src));
+            let private = private_owner || is_private(decl, src);
             match decl.kind() {
                 "class_declaration" | "object_declaration" => {
-                    let members = child(decl, "class_body")
+                    let body = child(decl, "class_body");
+                    if let Some(body) = body {
+                        pending.extend(
+                            body.named_children(&mut body.walk())
+                                .filter(|n| {
+                                    matches!(n.kind(), "class_declaration" | "object_declaration")
+                                })
+                                .map(|n| (n, name.clone(), private)),
+                        );
+                    }
+                    let mut members = body
                         .into_iter()
                         .flat_map(bindings)
                         .map(|(id, _)| unquoted(id, src).to_owned())
-                        .collect();
+                        .collect::<BTreeSet<_>>();
+                    if let Some(params) = child(decl, "primary_constructor")
+                        .and_then(|n| child(n, "class_parameters"))
+                    {
+                        members.extend(
+                            params
+                                .named_children(&mut params.walk())
+                                .filter(|p| {
+                                    p.kind() == "class_parameter"
+                                        && p.children(&mut p.walk())
+                                            .any(|n| matches!(n.kind(), "val" | "var"))
+                                })
+                                .filter_map(|p| child(p, "identifier"))
+                                .map(|id| unquoted(id, src).to_owned()),
+                        );
+                    }
                     let mut parents = BTreeSet::new();
                     if let Some(supers) = child(decl, "delegation_specifiers") {
                         for parent in supers
@@ -1724,6 +1764,7 @@ impl ReceiverFacts {
                             .filter_map(|n| classifier(n, src))
                         {
                             parents.extend(visible_names(&parent, pkg, &imports));
+                            parents.insert(in_package(&owner, &parent));
                         }
                     }
                     facts.classes.push(ReceiverClass {
