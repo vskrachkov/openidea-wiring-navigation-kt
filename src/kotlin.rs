@@ -147,6 +147,30 @@ impl Factory<'_> {
         count.is_none_or(|n| n == type_parameter_count(self.node))
     }
 
+    fn result_type(&self) -> Option<&str> {
+        let explicit = self
+            .node
+            .children(&mut self.node.walk())
+            .find(|n| n.kind() == ":");
+        if let Some(colon) = explicit {
+            return std::iter::successors(colon.next_named_sibling(), |n| n.next_named_sibling())
+                .find(|n| !n.is_extra())
+                .map(|n| text(n, self.src));
+        }
+        let body = child(self.node, "function_body")?;
+        let value = body
+            .named_children(&mut body.walk())
+            .find(|n| !n.is_extra())?;
+        if value.kind() == "block" {
+            return Some("Unit");
+        }
+        let name = (value.kind() == "identifier").then(|| unquoted(value, self.src))?;
+        self.params
+            .iter()
+            .find(|p| p.name == name && !p.vararg)
+            .map(|p| p.type_text)
+    }
+
     /// A parameter type with each name the factory's file imports explicitly replaced by the
     /// imported path.
     pub(super) fn qualified_type(&self, ty: &str) -> String {
@@ -188,7 +212,7 @@ fn is_private(declaration: Node, src: &str) -> bool {
 
 /// The call a reference stands for when it is passed as a value of a function type: as many
 /// positional arguments as the type takes, its receiver included.
-fn reference_shape(ty: Option<Node>) -> Option<(Shape, Vec<Node>)> {
+fn reference_shape(ty: Option<Node>) -> Option<(Shape, Vec<Node>, Node)> {
     let mut ty = ty?;
     while matches!(ty.kind(), "nullable_type" | "parenthesized_type") {
         ty = ty.named_child(0)?;
@@ -225,6 +249,9 @@ fn reference_shape(ty: Option<Node>) -> Option<(Shape, Vec<Node>)> {
             lambda: false,
         },
         types,
+        ty.named_children(&mut ty.walk())
+            .filter(|n| !n.is_extra())
+            .last()?,
     ))
 }
 
@@ -949,14 +976,14 @@ pub(super) fn collect(
             if shadowed(ident, src)
                 || !visible(
                     ident,
-                    reference.as_ref().map(|(shape, _)| shape.clone()),
+                    reference.as_ref().map(|(shape, _, _)| shape.clone()),
                     false,
                 )
             {
                 continue;
             }
             let referenced = match reference {
-                Some((shape, types)) => {
+                Some((shape, types, result)) => {
                     let exact = |factory: &Factory| {
                         factory.params.len() == types.len()
                             && factory.params.iter().zip(&types).all(|(p, ty)| {
@@ -970,7 +997,12 @@ pub(super) fn collect(
                         .iter()
                         .filter(|f| shape.fits(&slots(&f.params)))
                         .collect::<Vec<_>>();
-                    shape.fits(&slots(&fun.params))
+                    fun.result_type().is_some_and(|ty| {
+                        super::same_type(
+                            &fun.qualified_type(ty),
+                            &host.qualified_type(text(result, src)),
+                        )
+                    }) && shape.fits(&slots(&fun.params))
                         && (rivals.is_empty() || exact(fun) && !rivals.iter().any(|f| exact(f)))
                 }
                 None => overloads.is_empty(),

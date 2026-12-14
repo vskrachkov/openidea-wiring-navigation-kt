@@ -2376,3 +2376,15 @@ fn an_imported_factory_yields_to_a_possible_lower_tier_call() {
         );
     }
 }
+
+#[test]
+fn a_typed_reference_requires_a_compatible_return_type() {
+    let step = "fun step(p: (String) -> String = ::handle) = p(\"s\")";
+    for specific in [
+        "fun handle(word: String): Int = word.length",
+        "fun handle(word: String) = size(word)\nfun size(x: String) = x.length",
+    ] {
+        let decl = format!("{specific}\nfun handle(value: Any): String = value.toString()");
+        assert!(wired(&decl, "word", &[step]).is_empty());
+    }
+}
