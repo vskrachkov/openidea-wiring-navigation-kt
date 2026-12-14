@@ -785,7 +785,7 @@ fn dive_counting(
     files: &[(&str, &str)],
     anchor: usize,
     recursive: bool,
-) -> (Option<(String, u32, u32)>, usize) {
+) -> (Option<(String, u32, u32)>, usize, usize) {
     let searches = std::rc::Rc::new(std::cell::Cell::new(0));
     let counter = searches.clone();
     let mock = MockHost::install();
@@ -837,7 +837,7 @@ fn dive_counting(
     plugin
         .run_command("navigate", &mock.invocation(), action.argument.as_deref())
         .unwrap();
-    (mock.opened_locations().pop(), searches.get())
+    (mock.opened_locations().pop(), searches.get(), plugin.parses)
 }
 
 fn at(file: &str, line: u32, character: u32) -> Option<(String, u32, u32)> {
@@ -1658,7 +1658,7 @@ fn recursive_deep_dive_looks_up_each_passed_through_parameter_once() {
         );
     }
     app += "fun wire() {\n    w5(1)\n}\n";
-    let (opened, searches) = dive_counting(
+    let (opened, searches, _) = dive_counting(
         &[
             ("Factory.kt", "fun factory(x: Int) = x\n"),
             ("App.kt", &app),
@@ -2166,7 +2166,7 @@ fn private_factory_finds_local_arguments_without_a_project_search() {
     let app = "private fun build(x: Int) = x\nfun wire() = build(7)";
     assert_eq!(
         dive_counting(&[("App.kt", app)], 0, false),
-        (at("App.kt", 1, 19), 0)
+        (at("App.kt", 1, 19), 0, 3)
     );
 }
 
@@ -2270,12 +2270,13 @@ fn repeated_function_value_handoffs_share_declaration_searches() {
         );
     }
     app += "fun w5(p: (Int) -> Int) = p(7)\n";
-    let (opened, searches) = dive_counting(
+    let (opened, searches, parses) = dive_counting(
         &[("Handle.kt", "fun handle(x: Int) = x"), ("App.kt", &app)],
         0,
         true,
     );
     assert_eq!(opened, at("App.kt", 30, 28));
+    assert!(parses <= 32, "{parses} parses");
     assert!(searches <= 10, "{searches} searches");
 }
 

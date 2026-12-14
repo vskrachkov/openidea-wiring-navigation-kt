@@ -14,6 +14,8 @@ use kotlin::{
 
 struct Wiring {
     parser: Parser,
+    #[cfg(test)]
+    parses: usize,
 }
 
 impl Default for Wiring {
@@ -22,13 +24,17 @@ impl Default for Wiring {
         parser
             .set_language(&tree_sitter_kotlin_ng::LANGUAGE.into())
             .expect("compatible Kotlin grammar");
-        Self { parser }
+        Self {
+            parser,
+            #[cfg(test)]
+            parses: 0,
+        }
     }
 }
 
 impl LanguageFeatures for Wiring {
     fn gutter_actions(&mut self, doc: &Document) -> Vec<GutterAction> {
-        let Some(tree) = self.parser.parse(&doc.text, None) else {
+        let Some(tree) = self.parse(&doc.text) else {
             return vec![];
         };
         let mut actions = Vec::new();
@@ -75,6 +81,14 @@ struct HandoffMemo {
 const MAX_HOPS: usize = 5;
 
 impl Wiring {
+    fn parse(&mut self, src: &str) -> Option<tree_sitter::Tree> {
+        #[cfg(test)]
+        {
+            self.parses += 1;
+        }
+        self.parser.parse(src, None)
+    }
+
     /// The function a callee names, followed through up to `hops` functions that hand over to
     /// another one, stopping where the chain comes back to a function it already passed.
     fn implementation(
@@ -91,7 +105,7 @@ impl Wiring {
                 .read_file(&place.0)
                 .ok()
                 .and_then(|src| {
-                    let tree = self.parser.parse(&src, None)?;
+                    let tree = self.parse(&src)?;
                     chained(tree.root_node(), &src, Position::new(place.1, place.2))
                 })
                 .and_then(|callee| self.declaration(project, &callee, &place.0))
@@ -132,7 +146,7 @@ impl Wiring {
             let Ok(src) = project.read_file(&path) else {
                 return true;
             };
-            let Some(tree) = self.parser.parse(&src, None) else {
+            let Some(tree) = self.parse(&src) else {
                 return true;
             };
             top_level_declarations(tree.root_node(), &src)
@@ -161,7 +175,7 @@ impl Wiring {
                     continue;
                 }
                 let src = project.read_file(&path).ok()?;
-                let tree = self.parser.parse(&src, None)?;
+                let tree = self.parse(&src)?;
                 if top_level_declarations(tree.root_node(), &src)
                     .iter()
                     .any(|d| {
@@ -201,7 +215,7 @@ impl Wiring {
                     continue;
                 }
                 let src = project.read_file(&path).ok()?;
-                let tree = self.parser.parse(&src, None)?;
+                let tree = self.parse(&src)?;
                 let functions = factories(tree.root_node(), &src, &path);
                 for d in top_level_declarations(tree.root_node(), &src) {
                     if d.private && path != from {
@@ -278,7 +292,7 @@ impl Wiring {
         hops: usize,
     ) -> Result<(Vec<(bool, Target)>, bool), Error> {
         let src = project.read_file(path)?;
-        let tree = self.parser.parse(&src, None).ok_or(Error::Cancelled)?;
+        let tree = self.parse(&src).ok_or(Error::Cancelled)?;
         let mut overloads = factories(tree.root_node(), &src, path)
             .into_iter()
             .filter(|f| f.name == name)
@@ -306,7 +320,7 @@ impl Wiring {
         let mut imported = HashMap::new();
         for candidate in files.iter().filter(|c| sees(c, path, &root)) {
             let source = project.read_file(candidate)?;
-            let tree = self.parser.parse(&source, None).ok_or(Error::Cancelled)?;
+            let tree = self.parse(&source).ok_or(Error::Cancelled)?;
             handoffs.extend(collect(
                 tree.root_node(),
                 &source,
@@ -341,7 +355,7 @@ impl Wiring {
                                     let Ok(src) = project.read_file(p) else {
                                         return true;
                                     };
-                                    self.parser.parse(&src, None).is_none_or(|tree| {
+                                    self.parse(&src).is_none_or(|tree| {
                                         scope.in_file(
                                             tree.root_node(),
                                             &src,
@@ -420,7 +434,7 @@ impl Wiring {
             let Ok(source) = project.read_file(&place.0) else {
                 return vec![];
             };
-            let Some(tree) = self.parser.parse(&source, None) else {
+            let Some(tree) = self.parse(&source) else {
                 return vec![];
             };
             let mut found = Vec::new();
@@ -463,12 +477,12 @@ impl Wiring {
             };
             let supplied = (|| {
                 let src = project.read_file(&place.0).ok()?;
-                let tree = self.parser.parse(&src, None)?;
+                let tree = self.parse(&src)?;
                 let callee = factories(tree.root_node(), &src, &place.0)
                     .into_iter()
                     .find(|f| f.at == Position::new(place.1, place.2))?;
                 let caller = project.read_file(&handoff.path).ok()?;
-                let tree = self.parser.parse(&caller, None)?;
+                let tree = self.parse(&caller)?;
                 argument_for(
                     tree.root_node(),
                     &caller,
