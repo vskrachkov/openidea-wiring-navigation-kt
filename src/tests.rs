@@ -2077,19 +2077,27 @@ fn forwarded_default_keeps_the_vararg_array() {
 }
 
 #[test]
-fn conflicting_qualified_argument_type_rules_out_an_overload() {
+fn qualified_subtypes_keep_a_possible_overload() {
     let mock = MockHost::install().with_capabilities(&["project.read", "lsp:kotlin-lsp"]);
     mock.set_language_server_response(
         "kotlin-lsp",
         "intellij/expressionType",
         &DATABASE_TYPE.replace("Database", "b.Widget"),
     );
+    mock.add_file("A.kt", "package a\nopen class Widget");
+    mock.add_file("B.kt", "package b\nclass Widget : a.Widget()");
     let rivals = Rivals {
         args: vec![(Position::new(4, 16), Position::new(4, 24))],
         chosen: vec!["a.Widget".into()],
         others: vec![vec!["Any".into()]],
     };
-    assert!(!rivals.fits(&mock.invocation().project().unwrap(), APP_PATH));
+    let project = mock.invocation().project().unwrap();
+    assert!(rivals.fits(&project, APP_PATH));
+    let exact_rival = Rivals {
+        others: vec![vec!["b.Widget".into()]],
+        ..rivals
+    };
+    assert!(!exact_rival.fits(&project, APP_PATH));
 }
 
 #[test]

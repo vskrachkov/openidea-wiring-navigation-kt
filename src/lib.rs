@@ -674,11 +674,6 @@ impl Rivals {
             let Some(actual) = argument_type(project, path, *from, *to) else {
                 return true;
             };
-            if normalize(&actual).iter().zip(normalize(&self.chosen[i])).any(|(actual, expected)| {
-                matches!((actual, expected), (Token::Name(a, x), Token::Name(b, y)) if x == &y && !a.is_empty() && !b.is_empty() && a != &b)
-            }) {
-                return false;
-            }
             chosen &= same_type(&actual, &self.chosen[i]);
             for (fits, other) in others.iter_mut().zip(&self.others) {
                 *fits &= same_type(&actual, &other[i]);
