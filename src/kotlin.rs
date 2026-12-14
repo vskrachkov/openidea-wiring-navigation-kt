@@ -376,7 +376,10 @@ fn generic_call<'t>(node: Node<'t>, src: &str) -> Option<(Node<'t>, Node<'t>)> {
                 !matches!(
                     text(node, src),
                     "true" | "false" | "null" | "this" | "super"
-                ) && binding_of(node, src).is_none()
+                ) && binding_of(node, src).is_none_or(|(_, id, _)| {
+                    id.parent()
+                        .is_some_and(|p| p.kind() == "object_declaration")
+                })
             }
             "navigation_expression" => {
                 let parts = node

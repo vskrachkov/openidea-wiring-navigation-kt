@@ -2298,3 +2298,9 @@ fn declared_lambda_receiver_hides_its_members() {
         None
     );
 }
+
+#[test]
+fn an_object_can_be_an_explicit_type_argument() {
+    let app = "fun <T> factory(x: T) = x\nobject Model\nfun wire() = factory<Model>(Model)";
+    assert_eq!(dive(&[("App.kt", app)]), at("App.kt", 2, 28));
+}
