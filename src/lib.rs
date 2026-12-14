@@ -122,7 +122,8 @@ impl Wiring {
         let Ok(root) = project.root() else {
             return true;
         };
-        paths.into_iter().any(|path| {
+        let mut declared = false;
+        let applicable = paths.into_iter().any(|path| {
             if !sees(from, &path, &root) {
                 return false;
             }
@@ -135,15 +136,18 @@ impl Wiring {
             top_level_declarations(tree.root_node(), &src)
                 .iter()
                 .any(|d| {
-                    d.package == package
-                        && d.name == name
-                        && (!d.private || path == from)
+                    if d.package != package || d.name != name {
+                        return false;
+                    }
+                    declared = true;
+                    (!d.private || path == from)
                         && takes(
                             callables(tree.root_node(), &src, d.position).as_deref(),
                             shape,
                         )
                 })
-        })
+        });
+        applicable || !declared
     }
 
     /// Whether a visible value or classifier may own the first segment of a qualified name.

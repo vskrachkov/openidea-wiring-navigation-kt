@@ -2321,3 +2321,15 @@ fn a_later_shorter_handoff_leaves_more_hops_for_the_argument() {
         at("App.kt", 11, 4)
     );
 }
+
+#[test]
+fn a_library_import_can_hide_a_project_factory() {
+    let app = "package a\nimport kotlin.math.abs as factory\nfun wire() = factory(-7)";
+    assert_eq!(
+        dive(&[
+            ("F.kt", "package a\nfun factory(x: Int) = x"),
+            ("App.kt", app)
+        ]),
+        None
+    );
+}
