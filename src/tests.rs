@@ -195,9 +195,10 @@ fn wired(decl: &str, param: &str, call_sites: &[&str]) -> Vec<String> {
     let mut imported_takes = |lookup| {
         if let Lookup::Member(scope) = &lookup {
             return scope.hides(|ty, parents| {
-                trees
-                    .iter()
-                    .any(|(src, tree)| scope.in_file(tree.root_node(), src, ty, true, parents))
+                trees.iter().any(|(src, tree)| {
+                    kotlin::ReceiverFacts::collect(tree.root_node(), src)
+                        .hides(scope, ty, true, parents)
+                })
             });
         }
         let Lookup::Callable {
@@ -1929,6 +1930,7 @@ fn recursive_deep_dive_keeps_one_target_per_location_at_each_level() {
             "factory",
             "x",
             MAX_HOPS,
+            &mut ReceiverCache::default(),
         )
         .unwrap();
     let mut memo = Memo::default();
@@ -2419,4 +2421,42 @@ fn imported_classes_can_take_calls_from_their_own_scope_or_via_companion_extensi
         ]),
         at("App.kt", 2, 18)
     );
+}
+
+#[test]
+fn receiver_searches_and_parses_are_shared_across_callers() {
+    let mut sources = vec![
+        ("F.kt".to_string(), "fun factory(x: Int) = x".to_string()),
+        ("Base.kt".to_string(), "class Base".to_string()),
+    ];
+    for i in 0..64 {
+        sources.push((
+            format!("W{i:02}.kt"),
+            format!("fun Base.wire{i}() = factory({i})"),
+        ));
+    }
+    let files = sources
+        .iter()
+        .map(|(path, src)| (path.as_str(), src.as_str()))
+        .collect::<Vec<_>>();
+    let (opened, searches, parses) = dive_counting(&files, 0, false);
+    assert_eq!(opened, at("W00.kt", 0, 27));
+    assert!(
+        searches <= 2 && parses <= 134,
+        "{searches} searches, {parses} parses"
+    );
+}
+
+#[test]
+fn cached_receiver_extensions_keep_their_file_visibility() {
+    let files = [
+        ("F.kt", "fun factory(x: Int) = x"),
+        ("Base.kt", "class Base"),
+        (
+            "A.kt",
+            "private fun Base.factory(x: Int) = x\nfun Base.one() = factory(1)",
+        ),
+        ("B.kt", "fun Base.two() = factory(2)"),
+    ];
+    assert_eq!(dive(&files), at("B.kt", 0, 25));
 }

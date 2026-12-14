@@ -1676,35 +1676,48 @@ impl Receivers {
         }
         false
     }
+}
 
-    /// Finds a member or visible extension on one type and queues its declared supertypes.
-    pub(super) fn in_file(
-        &self,
-        root: Node,
-        src: &str,
-        ty: &str,
-        same_file: bool,
-        parents: &mut Vec<String>,
-    ) -> bool {
+pub(super) struct ReceiverFacts {
+    classes: Vec<ReceiverClass>,
+    extensions: Vec<ReceiverExtension>,
+}
+
+struct ReceiverClass {
+    name: String,
+    private: bool,
+    members: BTreeSet<String>,
+    parents: BTreeSet<String>,
+}
+
+struct ReceiverExtension {
+    name: String,
+    private: bool,
+    receivers: BTreeSet<String>,
+}
+
+impl ReceiverFacts {
+    pub(super) fn collect(root: Node, src: &str) -> Self {
         let pkg = package(root, src);
         let imports = imports(root, src);
+        let mut facts = Self {
+            classes: Vec::new(),
+            extensions: Vec::new(),
+        };
         for decl in root.named_children(&mut root.walk()) {
-            let Some(name) = decl.child_by_field_name("name") else {
+            let Some(id) = decl.child_by_field_name("name") else {
                 continue;
             };
-            let full = in_package(pkg, unquoted(name, src));
-            if !same_file && is_private(decl, src) {
-                continue;
-            }
+            let name = in_package(pkg, unquoted(id, src));
+            let private = is_private(decl, src);
             match decl.kind() {
-                "class_declaration" | "object_declaration" if full == ty => {
-                    if let Some(body) = child(decl, "class_body")
-                        && bindings(body)
-                            .iter()
-                            .any(|(id, _)| unquoted(*id, src) == self.name)
-                    {
-                        return true;
-                    }
+                "class_declaration" | "object_declaration" => {
+                    let members = child(decl, "class_body")
+                        .into_iter()
+                        .flat_map(bindings)
+                        .map(|(id, _)| unquoted(id, src).to_owned())
+                        .collect();
+                    let mut parents = BTreeSet::new();
                     if let Some(supers) = child(decl, "delegation_specifiers") {
                         for parent in supers
                             .named_children(&mut supers.walk())
@@ -1713,19 +1726,50 @@ impl Receivers {
                             parents.extend(visible_names(&parent, pkg, &imports));
                         }
                     }
+                    facts.classes.push(ReceiverClass {
+                        name,
+                        private,
+                        members,
+                        parents,
+                    });
                 }
-                "function_declaration" if self.extensions.contains(&full) => {
-                    if extension_receiver(decl)
-                        .and_then(|n| classifier(n, src))
-                        .is_some_and(|r| visible_names(&r, pkg, &imports).contains(ty))
-                    {
-                        return true;
+                "function_declaration" => {
+                    if let Some(ty) = extension_receiver(decl).and_then(|n| classifier(n, src)) {
+                        facts.extensions.push(ReceiverExtension {
+                            name,
+                            private,
+                            receivers: visible_names(&ty, pkg, &imports),
+                        });
                     }
                 }
                 _ => (),
             }
         }
-        false
+        facts
+    }
+
+    pub(super) fn hides(
+        &self,
+        scope: &Receivers,
+        ty: &str,
+        same_file: bool,
+        parents: &mut Vec<String>,
+    ) -> bool {
+        for class in self
+            .classes
+            .iter()
+            .filter(|c| c.name == ty && (same_file || !c.private))
+        {
+            if class.members.contains(&scope.name) {
+                return true;
+            }
+            parents.extend(class.parents.iter().cloned());
+        }
+        self.extensions.iter().any(|e| {
+            (same_file || !e.private)
+                && scope.extensions.contains(&e.name)
+                && e.receivers.contains(ty)
+        })
     }
 }
 

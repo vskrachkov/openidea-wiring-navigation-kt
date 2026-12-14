@@ -65,8 +65,15 @@ type Parameter = (String, kotlin::Outer);
 /// expansion of a parameter at a hop count along a route.
 #[derive(Default)]
 struct Memo {
+    receivers: ReceiverCache,
     wirings: BTreeMap<(Parameter, usize), Vec<(bool, Target)>>,
     expansions: BTreeMap<(Parameter, usize, BTreeSet<Parameter>), Option<Vec<(bool, Target)>>>,
+}
+
+#[derive(Default)]
+struct ReceiverCache {
+    paths: HashMap<String, Option<BTreeSet<String>>>,
+    files: HashMap<String, Option<kotlin::ReceiverFacts>>,
 }
 
 type Receiving = (Place, kotlin::Arg);
@@ -290,6 +297,7 @@ impl Wiring {
         name: &str,
         param: &str,
         hops: usize,
+        receivers: &mut ReceiverCache,
     ) -> Result<(Vec<(bool, Target)>, bool), Error> {
         let src = project.read_file(path)?;
         let tree = self.parse(&src).ok_or(Error::Cancelled)?;
@@ -348,21 +356,25 @@ impl Wiring {
                             ),
                             Lookup::Member(scope) => scope.hides(|ty, parents| {
                                 let name = ty.rsplit('.').next().unwrap_or(ty);
-                                let Ok(paths) = candidate_paths(project, name) else {
+                                let paths = receivers
+                                    .paths
+                                    .entry(name.to_owned())
+                                    .or_insert_with(|| candidate_paths(project, name).ok());
+                                let Some(paths) = paths else {
                                     return true;
                                 };
                                 paths.iter().filter(|p| sees(candidate, p, &root)).any(|p| {
-                                    let Ok(src) = project.read_file(p) else {
-                                        return true;
-                                    };
-                                    self.parse(&src).is_none_or(|tree| {
-                                        scope.in_file(
-                                            tree.root_node(),
-                                            &src,
-                                            ty,
-                                            p == candidate,
-                                            parents,
-                                        )
+                                    let facts =
+                                        receivers.files.entry(p.clone()).or_insert_with(|| {
+                                            let src = project.read_file(p).ok()?;
+                                            let tree = self.parse(&src)?;
+                                            Some(kotlin::ReceiverFacts::collect(
+                                                tree.root_node(),
+                                                &src,
+                                            ))
+                                        });
+                                    facts.as_ref().is_none_or(|f| {
+                                        f.hides(&scope, ty, p == candidate, parents)
                                     })
                                 })
                             }),
@@ -544,6 +556,7 @@ impl Wiring {
                                 &outer.1.function,
                                 &outer.1.parameter,
                                 budget,
+                                &mut memo.receivers,
                             )
                             .map(|(wired, _)| wired)
                             .unwrap_or_default();
@@ -851,6 +864,7 @@ impl Plugin for Wiring {
         } else {
             0
         };
+        let mut memo = Memo::default();
         let (targets, hidden) = self.wirings(
             &project,
             &path,
@@ -858,8 +872,8 @@ impl Plugin for Wiring {
             &name,
             &param,
             hops,
+            &mut memo.receivers,
         )?;
-        let mut memo = Memo::default();
         let mut targets = targets
             .into_iter()
             .flat_map(|target| self.expand(&project, target, hops, &BTreeSet::new(), &mut memo))
