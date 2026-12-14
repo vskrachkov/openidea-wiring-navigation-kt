@@ -144,13 +144,7 @@ pub(super) fn factories<'a>(root: Node<'a>, src: &'a str, path: &'a str) -> Vec<
 impl Factory<'_> {
     /// Whether the declaration takes this number of explicit type arguments.
     pub(super) fn takes_types(&self, count: Option<usize>) -> bool {
-        count.is_none_or(|count| {
-            child(self.node, "type_parameters").map_or(0, |list| {
-                list.named_children(&mut list.walk())
-                    .filter(|n| n.kind() == "type_parameter")
-                    .count()
-            }) == count
-        })
+        count.is_none_or(|n| n == type_parameter_count(self.node))
     }
 
     /// A parameter type with each name the factory's file imports explicitly replaced by the
@@ -1668,22 +1662,39 @@ impl Receivers {
     }
 }
 
+fn type_parameter_count(declaration: Node) -> usize {
+    child(declaration, "type_parameters").map_or(0, |list| {
+        list.named_children(&mut list.walk())
+            .filter(|n| n.kind() == "type_parameter")
+            .count()
+    })
+}
+
+pub(super) struct Callable<'a> {
+    type_parameters: usize,
+    slots: Vec<Slot<'a>>,
+}
+
 /// The parameter lists a call to the top-level declaration at a position may bind to: a function's
 /// own, or a class's constructors; unknown for other declarations, which may still be invoked.
 pub(super) fn callables<'a>(
     root: Node<'a>,
     src: &'a str,
     at: Position,
-) -> Option<Vec<Vec<Slot<'a>>>> {
+) -> Option<Vec<Callable<'a>>> {
     let declaration = root.named_children(&mut root.walk()).find(|n| {
         n.child_by_field_name("name")
             .is_some_and(|id| start(id, src) == at)
     })?;
+    let signature = |owner, slots| Callable {
+        type_parameters: type_parameter_count(owner),
+        slots,
+    };
     match declaration.kind() {
         "function_declaration" => factories(root, src, "")
             .into_iter()
             .find(|f| f.at == at)
-            .map(|f| vec![slots(&f.params)]),
+            .map(|f| vec![signature(declaration, slots(&f.params))]),
         "class_declaration" => {
             let body = child(declaration, "class_body");
             let mut lists = Vec::new();
@@ -1705,10 +1716,13 @@ pub(super) fn callables<'a>(
                                     .any(|w| w == "operator" || w == "override")
                             })
                         {
-                            lists.push(parameter_slots(
-                                child(method, "function_value_parameters"),
-                                "parameter",
-                                src,
+                            lists.push(signature(
+                                method,
+                                parameter_slots(
+                                    child(method, "function_value_parameters"),
+                                    "parameter",
+                                    src,
+                                ),
                             ));
                         }
                     }
@@ -1718,11 +1732,14 @@ pub(super) fn callables<'a>(
                 .children(&mut declaration.walk())
                 .any(|n| n.kind() == "fun")
             {
-                lists.push(vec![Slot {
-                    name: "",
-                    optional: false,
-                    vararg: false,
-                }]);
+                lists.push(signature(
+                    declaration,
+                    vec![Slot {
+                        name: "",
+                        optional: false,
+                        vararg: false,
+                    }],
+                ));
             }
             if declaration
                 .children(&mut declaration.walk())
@@ -1745,20 +1762,18 @@ pub(super) fn callables<'a>(
                 })
                 .collect::<Vec<_>>();
             if primary.is_none() && secondary.is_empty() {
-                lists.push(vec![]);
+                lists.push(signature(declaration, vec![]));
             }
             if let Some(c) = primary.filter(|n| !is_private(*n, src)) {
-                lists.push(parameter_slots(
-                    child(c, "class_parameters"),
-                    "class_parameter",
-                    src,
+                lists.push(signature(
+                    declaration,
+                    parameter_slots(child(c, "class_parameters"), "class_parameter", src),
                 ));
             }
             for c in secondary.into_iter().filter(|n| !is_private(*n, src)) {
-                lists.push(parameter_slots(
-                    child(c, "function_value_parameters"),
-                    "parameter",
-                    src,
+                lists.push(signature(
+                    declaration,
+                    parameter_slots(child(c, "function_value_parameters"), "parameter", src),
                 ));
             }
             Some(lists)
@@ -1796,11 +1811,13 @@ fn parameter_slots<'a>(list: Option<Node<'a>>, kind: &str, src: &'a str) -> Vec<
 
 /// Whether a call of this shape, or a reference when there is no shape, may bind to a declaration
 /// with these parameter lists.
-pub(super) fn takes(callables: Option<&[Vec<Slot>]>, shape: Option<&Shape>) -> bool {
+pub(super) fn takes(callables: Option<&[Callable]>, shape: Option<&Shape>) -> bool {
     callables.is_none_or(|lists| {
-        lists
-            .iter()
-            .any(|slots| shape.is_none_or(|s| s.fits(slots)))
+        lists.iter().any(|c| {
+            shape.is_none_or(|s| {
+                s.type_arguments.is_none_or(|n| n == c.type_parameters) && s.fits(&c.slots)
+            })
+        })
     })
 }
 

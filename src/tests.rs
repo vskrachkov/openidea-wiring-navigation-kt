@@ -2333,3 +2333,16 @@ fn a_library_import_can_hide_a_project_factory() {
         None
     );
 }
+
+#[test]
+fn explicit_type_arguments_can_skip_a_non_generic_import() {
+    let app = "package a\nimport b.factory\nfun wire() = factory<Int>(7)";
+    assert_eq!(
+        dive(&[
+            ("F.kt", "package a\nfun <T> factory(x: T) = x"),
+            ("App.kt", app),
+            ("B.kt", "package b\nfun factory(x: Int) = x")
+        ]),
+        at("App.kt", 2, 26)
+    );
+}
