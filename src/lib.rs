@@ -581,11 +581,12 @@ fn dedup(targets: &mut Vec<(bool, Target)>) {
 
 fn sort(targets: &mut [(bool, Target)]) {
     targets.sort_by(|(a_test, a), (b_test, b)| {
-        (a_test, &a.path, a.pos.line, a.pos.character).cmp(&(
+        (a_test, &a.path, a.pos.line, a.pos.character, a.hops).cmp(&(
             b_test,
             &b.path,
             b.pos.line,
             b.pos.character,
+            b.hops,
         ))
     });
 }

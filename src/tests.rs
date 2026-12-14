@@ -2304,3 +2304,12 @@ fn an_object_can_be_an_explicit_type_argument() {
     let app = "fun <T> factory(x: T) = x\nobject Model\nfun wire() = factory<Model>(Model)";
     assert_eq!(dive(&[("App.kt", app)]), at("App.kt", 2, 28));
 }
+
+#[test]
+fn a_later_shorter_handoff_leaves_more_hops_for_the_argument() {
+    let app = "fun start(p: (Int) -> Int = ::factory) {\n a(p)\n join(p)\n}\nfun a(p: (Int) -> Int) = b(p)\nfun b(p: (Int) -> Int) = c(p)\nfun c(p: (Int) -> Int) = join(p)\nfun join(p: (Int) -> Int) = p(impl())\nfun impl() = impl2()\nfun impl2() = impl3()\nfun impl3() = impl4()\nfun impl4() = 7";
+    assert_eq!(
+        recursive_dive(&[("F.kt", "fun factory(x: Int) = x"), ("App.kt", app)]),
+        at("App.kt", 11, 4)
+    );
+}
