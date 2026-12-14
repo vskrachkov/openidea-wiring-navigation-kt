@@ -2124,6 +2124,10 @@ fn value_qualifiers_block_package_handoffs() {
     let inner = "package b\nfun inner(p: (Int) -> Int) = p(99)";
     for (import, value) in [
         ("import vals.b", "package vals\nobject b"),
+        (
+            "import vals.*",
+            "package vals\nobject b {\n fun inner(p: (Int) -> Int) = p(11)\n}",
+        ),
         ("", "package a\nclass b"),
         ("", "package a\nval b = Owner()"),
     ] {

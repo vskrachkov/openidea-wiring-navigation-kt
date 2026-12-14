@@ -1220,7 +1220,7 @@ fn package_qualified(callee: Node, src: &str, shape: Option<Shape>) -> Option<Ca
     if shadowed(first, src)
         || imports(root, src)
             .iter()
-            .any(|i| !i.star && i.alias == first_name)
+            .any(|i| i.star || i.alias == first_name)
     {
         return None;
     }
