@@ -200,7 +200,12 @@ fn wired(decl: &str, param: &str, call_sites: &[&str]) -> Vec<String> {
                     .any(|(src, tree)| scope.in_file(tree.root_node(), src, ty, true, parents))
             });
         }
-        let Lookup::Import(import, shape) = lookup else {
+        let Lookup::Callable {
+            path: import,
+            shape,
+            ..
+        } = lookup
+        else {
             return false;
         };
         trees.iter().any(|(src, tree)| {
@@ -2113,7 +2118,8 @@ fn incomplete_import_lookup_hides_the_factory() {
         &mock.invocation().project().unwrap(),
         "b.Model",
         APP_PATH,
-        None
+        None,
+        true
     ));
 }
 
@@ -2345,4 +2351,28 @@ fn explicit_type_arguments_can_skip_a_non_generic_import() {
         ]),
         at("App.kt", 2, 26)
     );
+}
+
+#[test]
+fn an_imported_factory_yields_to_a_possible_lower_tier_call() {
+    let other = "package b\nfun other(x: String) = x";
+    let app = "package a\nimport b.other as make\nfun wire() = make(42)";
+    for (local, expected) in [
+        ("fun make(n: Int) = n", None),
+        ("fun make() = 0", at("App.kt", 2, 18)),
+    ] {
+        let arg = if expected.is_none() {
+            app.to_owned()
+        } else {
+            app.replace("42", "\"ok\"")
+        };
+        assert_eq!(
+            dive(&[
+                ("Other.kt", other),
+                ("App.kt", &arg),
+                ("Local.kt", &format!("package a\n{local}"))
+            ]),
+            expected
+        );
+    }
 }

@@ -114,6 +114,7 @@ impl Wiring {
         qualified: &str,
         from: &str,
         shape: Option<&Shape>,
+        explicit: bool,
     ) -> bool {
         let (package, name) = qualified.rsplit_once('.').unwrap_or(("", qualified));
         let Ok(paths) = candidate_paths(project, name) else {
@@ -147,7 +148,7 @@ impl Wiring {
                         )
                 })
         });
-        applicable || !declared
+        applicable || explicit && !declared
     }
 
     /// Whether a visible value or classifier may own the first segment of a qualified name.
@@ -317,9 +318,17 @@ impl Wiring {
                     *imported
                         .entry((lookup.clone(), candidate.clone()))
                         .or_insert_with(|| match lookup {
-                            Lookup::Import(import, shape) => {
-                                self.imported_takes(project, &import, candidate, shape.as_ref())
-                            }
+                            Lookup::Callable {
+                                path,
+                                shape,
+                                explicit,
+                            } => self.imported_takes(
+                                project,
+                                &path,
+                                candidate,
+                                shape.as_ref(),
+                                explicit,
+                            ),
                             Lookup::Member(scope) => scope.hides(|ty, parents| {
                                 let name = ty.rsplit('.').next().unwrap_or(ty);
                                 let Ok(paths) = candidate_paths(project, name) else {

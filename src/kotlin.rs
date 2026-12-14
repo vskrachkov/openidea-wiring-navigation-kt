@@ -863,7 +863,11 @@ pub(super) fn argument_for(
 /// A project lookup needed to decide whether an unqualified call is visible.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) enum Lookup {
-    Import(String, Option<Shape>),
+    Callable {
+        path: String,
+        shape: Option<Shape>,
+        explicit: bool,
+    },
     Value(String, String),
     Member(Receivers),
 }
@@ -905,13 +909,29 @@ pub(super) fn collect(
                 .any(|d| d.name == fun.name);
     let mut visible = |ident: Node, shape: Option<Shape>, comparison: bool| {
         let name = unquoted(ident, src);
-        (names.contains(name)
-            || implicit
+        let competes = |path: String, explicit, lookup: &mut dyn FnMut(Lookup) -> bool| {
+            path != full
+                && lookup(Lookup::Callable {
+                    path,
+                    shape: shape.clone(),
+                    explicit,
+                })
+        };
+        (if names.contains(name) {
+            !imports
+                .iter()
+                .filter(|i| !i.star && i.alias == name)
+                .any(|i| competes(i.path.clone(), true, lookup))
+                && !std::iter::once(package(root, src))
+                    .chain(imports.iter().filter(|i| i.star).map(|i| i.path.as_str()))
+                    .any(|pkg| competes(in_package(pkg, name), false, lookup))
+        } else {
+            implicit
                 && name == fun.name
                 && !elsewhere
                     .iter()
-                    .any(|import| lookup(Lookup::Import((*import).into(), shape.clone()))))
-            && !(comparison && lookup(Lookup::Value(package(root, src).into(), name.into())))
+                    .any(|import| competes((*import).into(), true, lookup))
+        }) && !(comparison && lookup(Lookup::Value(package(root, src).into(), name.into())))
             && !Receivers::at(ident, root, src, &imports)
                 .is_some_and(|scope| lookup(Lookup::Member(scope)))
     };
